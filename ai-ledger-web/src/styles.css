@@ -816,6 +816,7 @@ button svg {
   padding: 7px;
 }
 .table-wrap {
+  position: relative;
   overflow-x: auto;
 }
 .ledger-table {

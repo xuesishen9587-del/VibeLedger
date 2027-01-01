@@ -187,6 +187,16 @@ export type Totals = {
   missing_conversion_count: number;
 };
 export type Spending = Totals & {
+  known_recorded_income?: string;
+  month_summary?: {
+    month: string;
+    version: number;
+    income_status: "missing" | "zero" | "recorded";
+    income_count: number;
+    income: string | null;
+    net_spending: string | null;
+    surplus: string | null;
+  } | null;
   reporting_currency: string;
   from: string;
   to: string;

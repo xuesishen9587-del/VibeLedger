@@ -70,8 +70,9 @@ SELECT :'household_id'::uuid,v.name,v.description,v.category_type,v.is_fallback 
   ('Trips & Occasions', 'Holidays, anniversaries and distinct major occasions', 'expense', false),
   ('Other', 'Clear expenses without a sufficiently reliable category', 'expense', true),
   ('Salary', 'Regular wages, salary, and bonuses', 'income', false),
+  ('Gift Income', 'Received red packets, gifts and donations', 'income', false),
   ('Interest', 'Interest, dividends, and yields', 'income', false),
   ('Other income', 'Other miscellaneous household income', 'income', true)
 ) AS v(name,description,category_type,is_fallback);
 COMMIT;
-\echo 'Bootstrap committed: one household, two memberships, 18 categories; no financial data'
+\echo 'Bootstrap committed: one household, two memberships, 19 categories; no financial data'

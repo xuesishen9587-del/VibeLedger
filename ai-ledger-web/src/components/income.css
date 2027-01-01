@@ -1,0 +1,37 @@
+.income-summary {
+  padding: 18px 22px;
+  margin: 0 0 22px;
+  border: 1px solid #dfe7d9;
+  border-radius: 18px;
+  background: #fff;
+  font-variant-numeric: tabular-nums;
+}
+.income-top, .income-bottom { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.income-top strong { font-size: 15px; }
+.income-top .button { color: #285b46; border-color: #d7e6d5; background: #edf5eb; min-height: 39px; }
+.income-metrics { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; margin-top: 12px; }
+.income-metrics > div { padding: 14px 16px; display: flex; flex-direction: column; gap: 5px; }
+.income-metrics > div:first-child { padding-left: 0; }
+.income-metrics span { display: flex; gap: 5px; align-items: center; font-size: 13px; }
+.income-metrics b { font-size: clamp(19px,2vw,30px); line-height: 1.4; color: #294f40; overflow-wrap: anywhere; }
+.income-metrics .income-missing { font-size: 18px; margin: auto 0; color: #83632c; }
+.income-metrics small, .income-bottom { font-size: 12px; color: var(--muted); }
+.income-metrics .income-balance { background: #eff4eb; border-radius: 13px; }
+.income-bottom { padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--line); }
+.income-bottom button { border: none; padding: 5px 0; background: transparent; color: var(--green); font-weight: 600; }
+.income-advice { color: var(--muted); font-size: 13px; line-height: 1.7; }
+.ledger-filters { flex-wrap: wrap; }
+@media (max-width: 760px) {
+  .income-summary { padding: 15px; margin-bottom: 15px; }
+  .income-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+  .income-metrics > div { padding: 6px 0; gap: 3px; }
+  .income-metrics .income-balance { grid-column: 1/-1; padding: 10px 13px; display: grid; grid-template-columns: auto 1fr; align-items: center; }
+  .income-balance b { text-align: right; }
+  .income-balance small { grid-column: 1/-1; }
+  .income-metrics b { font-size: 18px; }
+  .income-metrics small { font-size: 11px; }
+  .income-top strong { font-size: 13px; }
+  .income-top .button { font-size: 13px; }
+  .heading-actions { flex-wrap: wrap; max-width: 100%; }
+  .ledger-filters > select { min-width: 70px; }
+}

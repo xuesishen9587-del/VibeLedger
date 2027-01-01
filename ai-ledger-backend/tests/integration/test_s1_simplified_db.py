@@ -727,7 +727,7 @@ class TestS1SimplifiedPostgresIntegration(unittest.TestCase):
                     owner_auth_subject="bs_owner",
                     owner_email="bs@vibeledger.local",
                 )
-            self.assertEqual(summary1["categories_created"], 18)
+            self.assertEqual(summary1["categories_created"], 19)
             self.assertEqual(summary1["accounts_created"], 3)
 
             # Second pass: zero created, all verified
@@ -739,7 +739,7 @@ class TestS1SimplifiedPostgresIntegration(unittest.TestCase):
                     owner_email="bs@vibeledger.local",
                 )
             self.assertEqual(summary2["categories_created"], 0)
-            self.assertEqual(summary2["categories_verified"], 18)
+            self.assertEqual(summary2["categories_verified"], 19)
             self.assertEqual(summary2["accounts_created"], 0)
             self.assertEqual(summary2["accounts_verified"], 3)
 

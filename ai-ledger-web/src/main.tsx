@@ -70,7 +70,7 @@ function Login({
         </span>
         <div>
           <h1>家庭账本</h1>
-          <p>记录支出，查看账户余额和资产。</p>
+          <p>记录收支，查看账户余额和资产。</p>
           <div className="home-art" aria-hidden="true">
             <House size={160} strokeWidth={0.8} />
             <Heart size={28} />
@@ -309,7 +309,7 @@ function Navigation({ route }: { route: string }) {
     <nav aria-label="主要导航">
       {[
         ["/home", "总览", House],
-        ["/spending", "日常支出", Wallet],
+        ["/spending", "收支明细", Wallet],
         ["/wealth", "家庭财富", ChartNoAxesCombined],
         ["/review", "待处理", Inbox],
         ["/settings", "设置", Settings],

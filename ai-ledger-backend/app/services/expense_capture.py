@@ -27,7 +27,7 @@ from app.services.spending_reports import prime_quote
 from app.services import expense_review
 
 
-def references(conn, household_id, *, uploader_user_id=None):
+def references(conn, household_id, *, uploader_user_id=None, include_income=False):
     accounts = schema.list_accounts(conn, household_id, status="active")
     aliases = repo.rows(conn, "SELECT account_id,alias_text FROM account_aliases WHERE household_id=%s AND status='active'", (household_id,))
     for account in accounts:
@@ -40,7 +40,13 @@ def references(conn, household_id, *, uploader_user_id=None):
             account["owner_name"] = names.get(str(owner)) if owner else None
             account["ownership"] = ("unassigned" if not owner else
                 "uploader" if str(owner) == str(uploader_user_id) else "other_member")
-    return accounts, schema.list_categories(conn, household_id, category_type="expense", status="active")
+    return accounts, schema.list_categories(conn, household_id,
+        category_type=None if include_income else "expense", status="active")
+
+
+def categories_for(categories, intent):
+    kind = "income" if intent == "cash_income" else "expense"
+    return [c for c in categories if c.get("category_type", "expense") == kind]
 
 
 def match(value, records):
@@ -161,6 +167,7 @@ def _literal_evidence(evidence, accounts, uploader_user_id=None):
 
 def initial_draft(result, captured_at, household, accounts, categories, uploader_user_id=None, *, note=None):
     data = result.model_dump(mode="json", exclude={"raw_response"})
+    categories = categories_for(categories, data["intent"])
     field_confidence = dict(data.get("field_confidence") or {})
     conflicts = set()
     if data.get("account_evidence") is not None:
@@ -173,7 +180,10 @@ def initial_draft(result, captured_at, household, accounts, categories, uploader
     category = match(data.get("category"), categories)
     content = extracted_content(data, note=note)
     payment = hints.payment(note, accounts)
-    purpose = hints.purpose(note, categories, content=content["expense_content"], merchant=data.get("merchant"))
+    resolve = hints.income_purpose if data["intent"] == "cash_income" else hints.purpose
+    purpose = resolve(note, categories, content=content["expense_content"], merchant=data.get("merchant"))
+    if hints.direction_conflict(data["intent"], note, content["expense_content"], data.get("merchant")):
+        conflicts.add("intent")
     if (payment.conflict or hints.contradicts_payment(payment.record, data.get("account_evidence"))
             or (payment.record and account and account != payment.record and field_confidence.get("account", 0) >= .85)):
         conflicts.add("account")
@@ -206,9 +216,20 @@ def initial_draft(result, captured_at, household, accounts, categories, uploader
 def validate_draft(conn, actor, draft, request_row, *, confirming=False):
     draft = json.loads(json.dumps(draft, default=str))
     draft.pop("review_in_web", None)  # Presentation state is recomputed from current references.
-    accounts, categories = references(conn, actor.household_id)
+    accounts, categories = references(conn, actor.household_id, include_income=True)
+    intent = draft.get("intent")
+    income = intent == "cash_income"
+    incoming = income or intent == "refund"
+    categories = categories_for(categories, intent)
+    if incoming:
+        # A correction can change direction. Never carry installment bindings,
+        # spending predictions or their feedback across to incoming money.
+        for key in ("action", "total_periods", "schedule_id", "period_no", "expected_schedule_version",
+                    "learned", "learning_hints", "_payment_key"):
+            draft.pop(key, None)
+        draft["payment_mode"] = None
     fallback = next((c for c in categories if c["is_fallback"]), None)
-    if not fallback:
+    if not fallback and not income:
         fail("CATEGORY_CONFIGURATION", "An active Other category is required.", 409)
     warnings, blocked, confirmation_blocked = [], False, False
     def warning(code, message, blocking=True, *, confirmation_blocking=True):
@@ -216,11 +237,15 @@ def validate_draft(conn, actor, draft, request_row, *, confirming=False):
         warnings.append({"code": code, "message": message})
         blocked |= blocking
         confirmation_blocked |= confirmation_blocking
+    if "intent" in draft.get("capture_conflicts", []):
+        warning("CAPTURE_CONFLICT_INTENT", "Review the direction and source of the payment.")
     if not confirming:
         for field in draft.get("capture_conflicts", []):
+            if field == "intent":
+                continue
             warning("CAPTURE_CONFLICT_" + field.upper(), "Check conflicting capture details.",
                     confirmation_blocking=False)
-    if draft.get("intent") != "expense":
+    if intent not in ("expense", "cash_income", "refund"):
         warning("EXPENSE_INTENT_UNCERTAIN", "Confirm that this is an expense by correcting its intent.")
     elif not confirming and not confidence(draft, "intent"):
         warning("EXPENSE_INTENT_UNCERTAIN", "Review whether this is an expense.", confirmation_blocking=False)
@@ -243,23 +268,28 @@ def validate_draft(conn, actor, draft, request_row, *, confirming=False):
     uncertain = not category or not confidence(draft, "category")
     if uncertain:
         category = fallback
-        warning("CATEGORY_UNCERTAIN", "Saved under Other; correct the category later.", False, confirmation_blocking=False)
+        if not category:
+            warning("INCOME_CATEGORY_REQUIRED", "Choose an active income category.")
+        else:
+            warning("CATEGORY_UNCERTAIN", "Saved under Other; correct the category later.", False, confirmation_blocking=False)
     if not account:
         warning("MISSING_ACCOUNT", "Payment account unknown; correct it later.", False, confirmation_blocking=False)
     draft["from_account"] = {"id": str(account["id"]), "name": account["name"]} if account else None
-    draft["category"] = {"id": str(category["id"]), "name": category["name"]}
+    draft["category"] = {"id": str(category["id"]), "name": category["name"]} if category else None
     draft["category_uncertain"] = uncertain
     if not account:
         draft.get("learned", {}).pop("account", None)
     if uncertain:
         draft.get("learned", {}).pop("category", None)
-    if draft.get("payment_mode") not in ("one_off", "installment"):
+    if intent == "refund" and not (draft.get("remarks") or "").strip():
+        warning("REFUND_NOTE_REQUIRED", "Describe the original purchase before recording a refund.")
+    if not incoming and draft.get("payment_mode") not in ("one_off", "installment"):
         warning("PAYMENT_MODE_REQUIRED", "Choose one-off or installment spending.")
     if draft.get("payment_mode") == "installment" and draft.get("action") not in ("record_full_purchase", "use_schedule_period"):
         warning("INSTALLMENT_ACTION_REQUIRED", "Create a schedule in Dashboard, select a due period, or explicitly record the full purchase.")
-    fields = {"transaction_type": "expense", "occurred_on": draft.get("occurred_on"),
+    fields = {"transaction_type": intent if incoming else "expense", "occurred_on": draft.get("occurred_on"),
         "original_amount": draft.get("original_amount"), "original_currency": draft.get("original_currency"),
-        "category_id": str(category["id"]), "account_id": str(account["id"]) if account else None,
+        "category_id": str(category["id"]) if category else None, "account_id": str(account["id"]) if account else None,
         "expense_content": draft.get("expense_content"), "expense_content_source": draft.get("expense_content_source"),
         "merchant": draft.get("merchant"), "merchant_normalized": " ".join(draft["merchant"].casefold().split()) if draft.get("merchant") else None,
         "remarks": draft.get("remarks"), "payment_mode": draft.get("payment_mode")}
@@ -307,7 +337,7 @@ def pending_response(conn, actor, row, *, recovery=False):
 
 def finalize(conn, actor, row, proposed, confirming=False, *, review_only=False):
     draft, fields, blocked = validate_draft(conn, actor, proposed, row, confirming=confirming)
-    if blocked or review_only:
+    if blocked or review_only or (not confirming and fields["transaction_type"] != "expense"):
         draft.setdefault("_before_review", learning.selected(draft))
         return receipts.response(receipts.draft(conn, actor, row, draft))
     if draft.get("action") == "use_schedule_period":
@@ -316,7 +346,7 @@ def finalize(conn, actor, row, proposed, confirming=False, *, review_only=False)
     else:
         transaction = spending.create_record(conn, actor, row["id"], fields, source="shortcut",
             date_source=draft["date_source"], category_uncertain=draft["category_uncertain"],
-            capture_feedback=learning.feedback(draft))
+            capture_feedback=learning.feedback(draft) if fields["transaction_type"] == "expense" else None)
     saved = spending.serialize(transaction)
     # A selected schedule period can already exist. Summarize the actual record,
     # including its references/remarks, rather than the attempted draft values.
@@ -331,6 +361,7 @@ def finalize(conn, actor, row, proposed, confirming=False, *, review_only=False)
     message = expense_review.summary(display, saved=True)
     result = {"status": "committed", "request_id": str(row["id"]), "transaction_id": saved["id"],
         "payment_mode": transaction["payment_mode"], "display_summary": message,
+        "transaction_type": transaction["transaction_type"],
         "row_version": saved["row_version"], "original_amount": saved["original_amount"],
         "original_currency": saved["original_currency"], "warnings": draft["warnings"], **expense_review.terminal_fields()}
     if saved["reporting_amount"] is None:
@@ -401,7 +432,8 @@ def process(factory, actor, payload, model, fx_provider=None, *, review_only=Fal
                                          captured_at, payload.get("client_version"), operation=operation)
         if not inserted:
             return pending_response(conn, actor, row)
-        accounts, categories = references(conn, actor.household_id, uploader_user_id=actor.user_id)
+        accounts, categories = references(conn, actor.household_id, uploader_user_id=actor.user_id,
+                                          include_income=True)
         household = schema.get_household(conn, actor.household_id)
     try:
         # No database connection during inference/backoff. Reserve time for FX and finalization.
@@ -410,7 +442,7 @@ def process(factory, actor, payload, model, fx_provider=None, *, review_only=Fal
         proposed = initial_draft(result, captured_at, household, accounts, categories, actor.user_id, note=payload.get("note"))
         # A library upload can be months old. Neither upload time nor file modification
         # time is evidence of the purchase date, even for a "just paid" screen.
-        if review_only and proposed["date_evidence"] != "visible":
+        if (review_only or proposed["intent"] in ("cash_income", "refund")) and proposed["date_evidence"] != "visible":
             proposed.update(occurred_on=None, date_source="receipt", date_evidence="uncertain")
         if time.monotonic() - started >= 45:
             with request_context(row["id"]):
@@ -439,10 +471,12 @@ def process(factory, actor, payload, model, fx_provider=None, *, review_only=Fal
             return receipts.response(current)
         schema.acquire_household_finance_lock(conn, actor.household_id)
         receipts.authorize(conn, actor)
-        if proposed["intent"] in ("transfer", "repayment", "failed", "refund") and confidence(proposed, "intent"):
-            return receipts.response(receipts.rejected(conn, actor, current, "这张截图不是可直接记账的消费，请到网页处理退款或其他记录。"))
+        if proposed["intent"] in ("transfer", "repayment", "failed") and confidence(proposed, "intent"):
+            return receipts.response(receipts.rejected(conn, actor, current, "已识别为转账、还款或失败交易，本次未入账。"))
+        if proposed["intent"] == "refund" and not review_only and confidence(proposed, "intent"):
+            return receipts.response(receipts.rejected(conn, actor, current, "已识别为退款，本次未入账。请在网页记录退款，抵减原消费。"))
         if proposed["intent"] == "expense":
-            proposed = _learned_proposal(conn, actor, proposed, accounts, categories, digest, result.account_evidence)
+            proposed = _learned_proposal(conn, actor, proposed, accounts, categories_for(categories, "expense"), digest, result.account_evidence)
         return finalize(conn, actor, current, proposed, review_only=review_only)
 
 
@@ -477,7 +511,7 @@ def revise(factory, actor, identity, changes, model=None):
         if actor.is_browser or expected is not None:
             receipts.version(row, actor, expected)
         observed_version = row["row_version"]
-        accounts, categories = references(conn, actor.household_id)
+        accounts, categories = references(conn, actor.household_id, include_income=True)
     patch = {k: v for k, v in changes.items() if k not in ("expected_version", "correction_note")}
     revised_conflicts = set()
     if note:
@@ -501,9 +535,13 @@ def revise(factory, actor, identity, changes, model=None):
                 "expense_content_confidence": 1}, note=note)
             if content["expense_content"]:
                 patch["expense_content"] = content["expense_content"]
+        direction = patch.get("intent", row["draft_payload"]["intent"])
+        categories = categories_for(categories, direction)
+        purpose = (hints.income_purpose(note, categories) if direction == "cash_income"
+                   else hints.purpose(note, categories, revision=True))
         for source, target, refs, choice in (
                 ("from_account", "from_account_id", accounts, hints.payment(note, accounts)),
-                ("category", "category_id", categories, hints.purpose(note, categories, revision=True))):
+                ("category", "category_id", categories, purpose)):
             if choice.conflict:
                 patch.pop(source, None)
                 revised_conflicts.add("account" if source == "from_account" else "category")
@@ -532,14 +570,21 @@ def revise(factory, actor, identity, changes, model=None):
         draft.setdefault("_before_review", learning.selected(draft))
         user_fields = set(draft.get("user_fields", []))
         conflicts = set(draft.get("capture_conflicts", [])) | revised_conflicts
+        direction = patch.get("intent", draft["intent"])
+        if direction != draft["intent"]:
+            draft["duplicate_ids"] = []
+            if "from_account_id" not in patch:
+                draft["from_account"] = None
+            if "category_id" not in patch:
+                draft["category"] = None
         for key, value in patch.items():
             if key in ("from_account_id", "category_id"):
                 getter = schema.get_account if key == "from_account_id" else schema.get_category
                 reference = getter(conn, actor.household_id, value) if value else None
                 if value and (not reference or reference["status"] != "active"):
                     fail("RESOURCE_NOT_FOUND", "Active reference not found.", 404)
-                if key == "category_id" and reference and reference["category_type"] != "expense":
-                    fail("CATEGORY_MISMATCH", "Select an expense category.")
+                if key == "category_id" and reference and not categories_for([reference], direction):
+                    fail("CATEGORY_MISMATCH", "Select a category matching this transaction.")
                 draft["from_account" if key == "from_account_id" else "category"] = {"id": str(reference["id"]), "name": reference["name"]} if reference else None
                 field = "account" if key == "from_account_id" else "category"
             else:

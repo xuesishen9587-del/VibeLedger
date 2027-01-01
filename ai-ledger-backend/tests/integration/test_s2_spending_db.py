@@ -148,6 +148,76 @@ class TestS2SpendingDb(BaseDbTestCase):
         return self.client.patch(f"/api/v1/transactions/{identity}", json=data,
                                 headers={"Idempotency-Key": key or str(uuid4())})
 
+    def month(self, month="2026-01"):
+        r = self.client.get(f"/api/v1/reports/spending?from={month}-01&to={month}-31")
+        self.assertEqual(r.status_code, 200)
+        return r.json()["month_summary"]
+
+    def zero(self, version, confirmed=True, key=None, month="2026-01"):
+        return self.client.post("/api/v1/reports/income-month", json={
+            "month": month, "confirmed_zero": confirmed, "expected_version": version},
+            headers={"Idempotency-Key": key or str(uuid4())})
+
+    def income(self, currency="CNY"):
+        cat = schema.create_category(self.conn, self.hh, "Salary", "income")
+        self.conn.commit()
+        return self.post({"transaction_type": "cash_income", "category_id": str(cat["id"]),
+                          "original_amount": "510.35", "original_currency": currency}).json()
+
+    def test_month_income_refunds_zero_replay_and_invalidation(self):
+        self.post()
+        self.post({"transaction_type": "refund", "original_amount": "20.05", "remarks": "returned"})
+        missing = self.month()
+        self.assertEqual(missing["income_status"], "missing")
+        self.assertIsNone(missing["income"])
+        self.assertIsNone(missing["surplus"])
+        key = str(uuid4())
+        self.assertEqual(self.zero(0, key=key).status_code, 200)
+        self.assertEqual(self.month()["surplus"], "-79.95")
+        self.assertEqual(self.zero(0, False).status_code, 409)
+        self.assertEqual(self.zero(1, False).status_code, 200)
+        self.assertEqual(self.month()["income_status"], "missing")
+        self.assertEqual(self.zero(2).status_code, 200)
+        row = self.income()
+        self.assertEqual(self.zero(0, key=key).json()["version"], 1)
+        summary = self.month()
+        self.assertEqual((summary["income"], summary["net_spending"], summary["surplus"]),
+                         ("510.35", "79.95", "430.40"))
+        self.assertEqual(self.zero(summary["version"]).status_code, 409)
+        moved = self.change(row["id"], {"expected_version": row["row_version"],
+                           "occurred_on": "2026-03-02", "reason": "move"})
+        self.assertEqual(moved.status_code, 200)
+        self.assertEqual(self.month()["income_status"], "missing")
+        self.assertEqual(self.month("2026-03")["surplus"], "510.35")
+        self.assertEqual(self.zero(0, month="9999-01").status_code, 422)
+        self.assertEqual(self.zero(0, month="2026-13").status_code, 422)
+
+    def test_month_missing_income_fx_does_not_hide_known_expenses(self):
+        self.post()
+        self.income("USD")
+        result = self.month()
+        self.assertEqual((result["income_status"], result["net_spending"]), ("recorded", "100.00"))
+        self.assertIsNone(result["surplus"])
+        self.assertIsNone(result["income"])
+        self.assertIsNone(self.client.get("/api/v1/reports/spending?from=2026-01-02&to=2026-01-04").json()["month_summary"])
+
+    def test_income_racing_zero_and_void_never_resurrects_zero(self):
+        cat = schema.create_category(self.conn, self.hh, "Salary", "income")
+        self.conn.commit()
+        with ThreadPoolExecutor(2) as workers:
+            declaration = workers.submit(self.zero, 0)
+            posting = workers.submit(self.post, {"transaction_type": "cash_income", "category_id": str(cat["id"])})
+            self.assertIn(declaration.result().status_code, (200, 409))
+            self.assertEqual(posting.result().status_code, 201)
+            saved = posting.result().json()
+        self.assertEqual(self.month()["income_status"], "recorded")
+        result = self.client.post(f"/api/v1/transactions/{saved['id']}/void", json={
+            "expected_version": saved["row_version"], "delete_reason": "test"},
+            headers={"Idempotency-Key": str(uuid4())})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(self.month()["income_status"], "missing")
+        self.assertIsNone(self.month()["surplus"])
+
     def test_create_replay_and_independence(self):
         key = str(uuid4())
         response = self.post(key=key)

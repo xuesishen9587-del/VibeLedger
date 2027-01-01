@@ -178,9 +178,9 @@ class TestMembershipConcurrencyPostgres(unittest.TestCase):
                 )
                 self.assertEqual(cur.fetchone()[0], 0, f"Losing household '{losing_hh_name}' was not rolled back")
 
-                # 4. Categories created count matches winning household only (18 categories)
+                # 4. Categories created count matches winning household only (19 categories)
                 cur.execute("SELECT count(*) FROM categories;")
-                self.assertEqual(cur.fetchone()[0], 18)
+                self.assertEqual(cur.fetchone()[0], 19)
 
                 # 5. Accounts created count matches winning household only (3 starter accounts)
                 cur.execute("SELECT count(*) FROM accounts;")

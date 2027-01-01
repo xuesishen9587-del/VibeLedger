@@ -1,8 +1,10 @@
 from collections import defaultdict
+from calendar import monthrange
 from datetime import date
 from decimal import Decimal
 from fastapi import HTTPException
-from app.domain.spending import fail, money, money_text, business_date
+from app.domain.spending import fail, money, money_text, business_date, local_today
+from app.services import income_months
 from app.repositories import spending as repo, simplified_schema as settings
 from app.services import spending_service as spending
 from app.services.durable_commands import execute_durable_command
@@ -78,9 +80,24 @@ def report(conn, household_id, start, end):
     from app.services.spending_schedules import freshness
     if start > end:
         fail("INVALID_DATE", "The date range is reversed.")
-    records = repo.rows(conn, "SELECT * FROM transactions WHERE household_id=%s AND status='committed' "
-                       "AND occurred_on BETWEEN %s AND %s", (household_id, start, end))
     household = settings.get_household(conn, household_id)
+    single_month = (start.day == 1 and start.replace(day=1) == end.replace(day=1)
+                    and (end.day == monthrange(end.year, end.month)[1] or end == local_today(household)))
+    # Read declarations and postings in the same statement snapshot, including empty months.
+    month = start.isoformat()[:7]
+    if single_month:
+        data = repo.rows(conn, """
+            SELECT t.*, m.declaration FROM (
+              SELECT (SELECT after_data FROM audit_events WHERE household_id=%s
+                      AND entity_type='income_month' AND entity_id=%s ORDER BY id DESC LIMIT 1) AS declaration
+            ) m LEFT JOIN transactions t ON t.household_id=%s AND t.status='committed'
+                AND t.occurred_on BETWEEN %s AND %s
+        """, (household_id, income_months.identity(household_id, month), household_id, start, end))
+        declaration = data[0]["declaration"] or {"month": month, "confirmed_zero": False, "version": 0}
+        records = [row for row in data if row["id"]]
+    else:
+        records = repo.rows(conn, "SELECT * FROM transactions WHERE household_id=%s AND status='committed' "
+                           "AND occurred_on BETWEEN %s AND %s", (household_id, start, end))
     def totals(rows, amount_key):
         values = {"gross_expenses": Decimal(0), "refunds": Decimal(0), "recorded_income": Decimal(0)}
         keys = {"expense": "gross_expenses", "refund": "refunds", "cash_income": "recorded_income"}
@@ -102,6 +119,7 @@ def report(conn, household_id, start, end):
             buckets[key(row)].append(row)
         return [{"key": name, **totals(rows, amount_key)} for name, rows in sorted(buckets.items())]
     return {"from": str(start), "to": str(end), "reporting_currency": household["reporting_currency"],
+            "month_summary": income_months.summary(household, records, declaration) if single_month else None,
             "schedules_current_through": freshness(conn, household_id),
             **totals(records, "reporting_amount"),
             "native_currency_totals": groups(lambda r: r["original_currency"], "original_amount"),

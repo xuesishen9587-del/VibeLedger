@@ -66,7 +66,7 @@ def main():
         assert count("households") == count("users") == count("categories") == 0
         script("s6_bootstrap", bootstrap, data=answers)
         script("s6_bootstrap", bootstrap, data=answers, ok=False)
-        assert [count(t) for t in ("households", "users", "household_members", "categories")] == [1, 2, 2, 18]
+        assert [count(t) for t in ("households", "users", "household_members", "categories")] == [1, 2, 2, 19]
         for table in ("devices", "accounts", "transactions", "account_snapshots", "investment_period_inputs",
                       "statement_lines", "spending_schedules", "schedule_occurrences", "ingestion_requests", "audit_events"):
             assert count(table) == 0, table

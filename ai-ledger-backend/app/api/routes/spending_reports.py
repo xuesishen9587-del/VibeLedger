@@ -10,6 +10,7 @@ from app.api.routes.transactions import page, get_fx_provider
 from app.domain.spending import fail
 from app.repositories import spending as repo, simplified_schema as settings
 from app.services import spending_reports as reports
+from app.services import income_months
 from app.services.reference_fx_service import FrankfurterFxProvider
 
 router = APIRouter(prefix="/api/v1", tags=["Spending and Review"])
@@ -19,6 +20,20 @@ router = APIRouter(prefix="/api/v1", tags=["Spending and Review"])
 def spending_report(from_date: date = Query(alias="from"), to_date: date = Query(alias="to"),
                     actor=Depends(get_auth_context), conn=Depends(get_db_connection)):
     return reports.report(conn, actor.household_id, from_date, to_date)
+
+
+class IncomeMonthRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    month: str = Field(pattern=r"^[1-9][0-9]{3}-(0[1-9]|1[0-2])$")
+    confirmed_zero: bool
+    expected_version: int = Field(ge=0)
+
+
+@router.post("/reports/income-month")
+def set_income_month(payload: IncomeMonthRequest, actor=Depends(require_browser_auth),
+                     key=Depends(require_idempotency_key), conn=Depends(get_db_connection)):
+    result, code = income_months.declare(conn, actor, key, payload.model_dump())
+    return JSONResponse(result, status_code=code)
 
 
 class RefreshRequest(BaseModel):

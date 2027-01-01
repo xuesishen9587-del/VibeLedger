@@ -3,7 +3,7 @@ VibeLedger Astra-Simplified Environment Bootstrap Script
 Idempotently provisions a fresh Astra-simplified database schema with:
 - Household settings (started_on, timezone, investment_review_change_ratio)
 - Owner user and household membership
-- Canonical 15 expense categories + 3 income categories
+- Canonical 15 expense categories + 4 income categories
 - Starter accounts with explicit balance scopes
 Invariants:
 - Zero opening-balance transactions
@@ -58,6 +58,7 @@ EXPENSE_CATEGORIES = [
 
 INCOME_CATEGORIES = [
     ("Salary", "Regular wages, salary, and bonuses", False),
+    ("Gift Income", "Received red packets, gifts and donations", False),
     ("Interest", "Interest, dividends, and yields", False),
     ("Other income", "Other miscellaneous household income", True),
 ]

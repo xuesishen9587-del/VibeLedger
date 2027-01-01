@@ -39,6 +39,10 @@ try:
     schema.add_household_member(conn, household_id, user_id, "owner")
     schema.create_category(conn, household_id, "其他", "expense", is_fallback=True)
     category = schema.create_category(conn, household_id, "日常", "expense")
+    schema.create_category(conn, household_id, "Salary", "income")
+    schema.create_category(conn, household_id, "Gift Income", "income")
+    schema.create_category(conn, household_id, "Interest", "income")
+    schema.create_category(conn, household_id, "Other income", "income", is_fallback=True)
     account = schema.create_account(conn, household_id, "验收钱包", "仅测试钱包", "cash", "CNY", opened_on=datetime.now(timezone.utc).date())
     with conn.cursor() as cur:
         cur.execute("UPDATE accounts SET statement_import_enabled=true WHERE id=%s", (account["id"],))
@@ -71,7 +75,16 @@ try:
     app = create_app()
     app.dependency_overrides[get_statement_parser] = lambda: Parser()
     app.dependency_overrides[get_fx_provider] = lambda: None
-    app.dependency_overrides[get_capture_model] = lambda: MockGeminiService(ExpenseExtractionResult(
+    class ScreenshotModel(MockGeminiService):
+        def extract_expense(self, image_bytes, mime_type, note, accounts, categories, captured_at=None):
+            if note == "工资到账":
+                return ExpenseExtractionResult(occurred_on=datetime.now(timezone.utc).date(),
+                    merchant="测试单位", original_amount="1234.56", original_currency="CNY",
+                    category="Salary", intent="cash_income", date_evidence="visible",
+                    field_confidence={k: .99 for k in ("amount", "currency", "date", "intent", "category")})
+            return super().extract_expense(image_bytes, mime_type, note, accounts, categories, captured_at)
+
+    app.dependency_overrides[get_capture_model] = lambda: ScreenshotModel(ExpenseExtractionResult(
         occurred_on=datetime.now(timezone.utc).date(), merchant="截图验收店", original_amount="38.50",
         original_currency="CNY", category="日常", payment_mode="one_off", intent="expense",
         date_evidence="visible", field_confidence={k: .99 for k in ("amount", "currency", "date", "intent", "category")}))

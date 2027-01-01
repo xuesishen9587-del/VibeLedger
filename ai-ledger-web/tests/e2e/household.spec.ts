@@ -844,6 +844,51 @@ test("screenshot batch isolates terminal failures and never repeats a stale conf
   expect(confirms).toBe(1);
 });
 
+test("monthly income and surplus fit mobile, with direct entry and missing FX distinguished", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await setup(page);
+  await page.route("**/api/v1/categories", r => r.fulfill({ json: { items: [...categories,
+    ...["Salary", "Gift Income", "Interest", "Other income"].map(name =>
+      ({ name, category_type: "income", status: "active", id: name }))] } }));
+  const fx = { missing: false };
+  await page.route("**/api/v1/reports/spending?**", r => {
+    const params = new URL(r.request().url()).searchParams;
+    return r.fulfill({ json: {
+      ...totals, reporting_currency: "CNY", from: params.get("from"), to: params.get("to"),
+      category: [], month: [], gross_expenses: "2380.00", refunds: "80.00",
+      known_recorded_income: "5000.50", missing_conversion_count: fx.missing ? 1 : 0,
+      month_summary: { month: params.get("from")!.slice(0, 7), version: 1, income_status: "recorded",
+        income: fx.missing ? null : "5000.50", income_count: 2, net_spending: "2300.00",
+        surplus: fx.missing ? null : "2700.50" },
+    } });
+  });
+  await page.route("**/api/v1/transactions?**", r => r.fulfill({ json: { items: [{
+    id: "salary", transaction_type: "cash_income", merchant: "示例单位", expense_content: "工资",
+    category_id: "Salary", original_amount: "5000.50", original_currency: "CNY", occurred_on: "2026-01-02",
+  }] } }));
+  await login(page);
+  const region = page.getByRole("region", { name: "月度收支" });
+  await expect(region).toContainText("2,700.50");
+  await expect(page.locator(".recent-list").first()).toContainText(/\+.*5,000.50/);
+  await region.getByText("记收入").click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("性质")).toHaveValue("cash_income");
+  await expect(dialog.getByRole("combobox", { name: "分类", exact: true })).toContainText("礼金");
+  await expect(dialog.getByRole("combobox", { name: "分类", exact: true })).not.toContainText("餐饮美食");
+  await page.screenshot({ path: info.outputPath("income-entry.png") });
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(region).toContainText("2,700.50");
+  await page.screenshot({ path: info.outputPath("income-month.png") });
+  await page.setViewportSize({ width: 320, height: 740 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  fx.missing = true;
+  await page.reload();
+  await expect(region).toContainText("汇率不全，暂不计算");
+  await expect(region).not.toContainText("2,700.50");
+  await expect(region).toContainText("2,300.00");
+});
+
 test("mobile model alerts explain recommendations without switching models", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   const fixture = await setup(page);
@@ -1970,7 +2015,7 @@ test("schedule catch-up gates spending and exposes recoverable failure", async (
     } else
       await r.fulfill({ json: { schedules_current_through: "2026-09-20" } });
   });
-  await page.getByRole("link", { name: "日常支出" }).click();
+  await page.getByRole("navigation", { name: "主要导航" }).getByRole("link", { name: "收支明细" }).click();
   await expect(page.getByText("正在补记到期月度支出，请稍候…")).toBeVisible();
   expect(reportReads).toBe(0);
   release();

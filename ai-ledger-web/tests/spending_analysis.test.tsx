@@ -385,7 +385,7 @@ it("loads one analysis report per range and pauses hidden transaction and plan q
   await screen.findByRole("heading", { name: "月度净支出趋势" });
   expect(request).toHaveBeenCalledTimes(1);
   expect(request.mock.calls[0][0]).toMatch(/^\/reports\/spending\?/);
-  await user.click(screen.getByRole("button", { name: "支出记录" }));
+  await user.click(screen.getByRole("button", { name: "收支记录" }));
   await waitFor(() =>
     expect(request).toHaveBeenCalledWith(
       expect.stringContaining("/transactions?"),

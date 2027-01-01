@@ -9,7 +9,7 @@ def render(client, save, accounts, categories):
     page = client.request("GET", "/api/v1/ingestion-requests", params={"limit": 50, "cursor": cursor})
     drafts = [item for item in page["items"] if "intent" in item.get("draft", {})]
     if not drafts:
-        st.info("当前页没有待保存的支出截图。")
+        st.info("当前页没有待保存的收支截图。")
     else:
         lookup = {item["request_id"]: item for item in drafts}
         selected = st.selectbox("选择截图草稿", list(lookup), format_func=lambda key:
@@ -17,7 +17,7 @@ def render(client, save, accounts, categories):
         item = lookup[selected]
         draft = item["draft"]
         base = "/api/v1/ingestion-requests/" + selected
-        st.caption("尚未计入支出")
+        st.caption("尚未入账")
         for warning in item.get("warnings", []):
             st.warning(warning["message"])
         with st.form("capture_fields_" + selected):
@@ -27,15 +27,17 @@ def render(client, save, accounts, categories):
             occurred = date.fromisoformat(draft["occurred_on"]) if draft.get("occurred_on") else None
             occurred = st.date_input("截图发生日期", value=occurred)
             merchant = st.text_input("截图商户", draft.get("merchant") or "")
-            content = st.text_input("消费内容", draft.get("expense_content") or "", max_chars=160)
+            content = st.text_input("收入项目" if draft.get("intent") == "cash_income" else "消费内容", draft.get("expense_content") or "", max_chars=160)
             remarks = st.text_input("备注", draft.get("remarks") or "", max_chars=2000)
-            intents = ["expense", "refund", "transfer", "repayment", "failed", "pending", "unknown"]
+            intents = ["expense", "cash_income", "refund", "transfer", "repayment", "failed", "pending", "unknown"]
             intent = st.selectbox("款项性质", intents, index=intents.index(draft.get("intent") or "unknown"))
             modes = [None, "one_off", "installment"]
             mode = st.selectbox("消费方式", modes, index=modes.index(draft.get("payment_mode")) if draft.get("payment_mode") in modes else 0)
             account = (draft.get("from_account") or {}).get("id")
-            account = st.selectbox("截图付款账户", list(accounts), index=list(accounts).index(account) if account in accounts else 0, format_func=accounts.get)
-            category_names = {None: "分类待定", **{c["id"]: c["name"] for c in categories}}
+            account = st.selectbox("截图收款账户" if intent in ("cash_income", "refund") else "截图付款账户", list(accounts), index=list(accounts).index(account) if account in accounts else 0, format_func=accounts.get)
+            category_names = {None: "分类待定", **{c["id"]: c["name"] for c in categories
+                              if c.get("category_type", c.get("type", "expense")) ==
+                              ("income" if intent == "cash_income" else "expense")}}
             category = (draft.get("category") or {}).get("id")
             category = st.selectbox("截图分类", list(category_names), index=list(category_names).index(category) if category in category_names else 0, format_func=category_names.get)
             if st.form_submit_button("保存草稿修正"):
@@ -70,8 +72,10 @@ def render(client, save, accounts, categories):
                             "expected_schedule_version": choices[schedule_id]["row_version"]}):
                             st.rerun()
             from spending_page import _schedules
-            _schedules(client, save, categories, accounts, source_draft=item)
-        if st.button("确认保存这笔支出", key="confirm_" + selected):
+            expenses = [c for c in categories if c.get("category_type", c.get("type", "expense")) == "expense"]
+            _schedules(client, save, expenses, accounts, source_draft=item)
+        kind = {"cash_income": "收入", "refund": "退款"}.get(draft.get("intent"), "支出")
+        if st.button("确认保存这笔" + kind, key="confirm_" + selected):
             result = save("confirm_" + selected, "POST", base + "/confirm", {"expected_version": item["row_version"]})
             if result:
                 st.rerun()

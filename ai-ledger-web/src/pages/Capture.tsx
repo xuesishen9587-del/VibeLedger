@@ -11,6 +11,7 @@ import {
 import { Button, Heading, Modal } from "../components/ui";
 import { useApp } from "../lib/context";
 import { ApiError, errorMessage } from "../lib/errors";
+import { kindLabel, incomeCategory } from "../lib/format";
 import {
   byKey,
   encode,
@@ -271,7 +272,7 @@ export default function CapturePage() {
   return (
     <div className="capture">
       <Heading title="截图记账" actions={items.length ? pick : null}>
-        每张截图记一笔，核对后再保存。
+        可识别消费、收入和退款，每张记一笔。
       </Heading>
       <input
         type="file"
@@ -301,7 +302,7 @@ export default function CapturePage() {
             </span>
           </div>
           <h2>从相册选一张或多张</h2>
-          <p>可逐张写备注，例如“旅行，花呗支付”。</p>
+          <p>可逐张写备注，例如“旅行，花呗支付”或“工资到账”。</p>
           {pick}
           <small>PNG 或 JPEG，每张最多 10 MB</small>
         </section>
@@ -333,7 +334,7 @@ export default function CapturePage() {
           </div>
           {drafts.length > 0 && (
             <p className="capture-help">
-              未勾选的草稿保留在待处理。疑似重复或有冲突的消费需逐笔核对。
+              收入、退款、疑似重复或有冲突的记录需逐笔核对。未勾选的草稿保留在待处理。
             </p>
           )}
           <div className="capture-list">
@@ -415,11 +416,13 @@ export default function CapturePage() {
                     {pending && d && (
                       <>
                         <div className="capture-money">
+                          {kindLabel[d.intent] || "待确认"}{" "}
+                          {["cash_income", "refund"].includes(d.intent) && "+"}
                           {d.original_amount || "金额待填"}{" "}
                           {d.original_currency}
                         </div>
                         <strong>
-                          {d.expense_content || d.merchant || "用途待补充"}
+                          {d.expense_content || d.merchant || (d.intent === "cash_income" ? "收入来源待补充" : "用途待补充")}
                         </strong>
                         {d.merchant && d.expense_content && <p>{d.merchant}</p>}
                         <p>
@@ -427,7 +430,7 @@ export default function CapturePage() {
                           {d.from_account?.name || "账户待补充"}
                         </p>
                         <p>
-                          {d.category?.name || "待分类"}
+                          {d.intent === "cash_income" && d.category?.name ? incomeCategory(d.category.name) : d.category?.name || "待分类"}
                           {Object.keys(d.learned || {}).length > 0 &&
                             " · 参考以往纠正"}
                         </p>
@@ -436,7 +439,8 @@ export default function CapturePage() {
                         )}
                         {result.warnings.map((w) => (
                           <p className="capture-warn" key={w.code}>
-                            {errorMessage(w.code)}
+                            {w.code === "MISSING_ACCOUNT" && ["cash_income", "refund"].includes(d.intent)
+                              ? "收款账户未识别，可在保存后补充。" : errorMessage(w.code)}
                           </p>
                         ))}
                         <button
@@ -454,10 +458,10 @@ export default function CapturePage() {
                         {item.stage === "failed"
                           ? "本次未入账，可重新选择这张截图。"
                           : item.stage === "rejected"
-                            ? result?.display_summary?.includes("退款")
+                            ? result?.display_summary && /退款|转账|还款/.test(result.display_summary)
                               ? result.display_summary
                               : "本次未入账。"
-                            : result?.display_summary || "已保存到日常支出。"}
+                            : result?.display_summary || "已保存到收支明细。"}
                       </p>
                     )}
                     {item.error && <p className="capture-warn">{item.error}</p>}

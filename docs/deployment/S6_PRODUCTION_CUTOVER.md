@@ -43,7 +43,7 @@ React 使用 SDK 的浏览器持久登录，Streamlit 使用服务端会话；�
 - **G0：** 先取得这次新建环境的明确授权，核实数据库、operator、目标不存在、扩展、baseline 字节 checksum、私有身份输入及凭据范围。
 - **G1：** fresh SQL 需要授权值 CREATE_NEW_VIBELEDGER_PROD_V1、expected_database、expected_operator；bootstrap 使用 BOOTSTRAP_NEW_VIBELEDGER_PROD_V1。不要放入启动脚本或普通 CI。
 - SQL 的 schema／角色名固定为 vibeledger_prod_v1 等，**只是脚本目标，不是本次确认的线上名称**；schema／角色已存在即拒绝，不能用于维护中重建或覆盖。
-- bootstrap 要求应用表为空、两位不同且邮件已验证的 Auth 用户，创建家庭／成员／18 分类；不创建账户、设备、余额、计划或交易。该脚本家庭时区固定 Asia/Singapore，须先确认符合新环境。
+- bootstrap 要求应用表为空、两位不同且邮件已验证的 Auth 用户，创建家庭／成员／19 分类；不创建账户、设备、余额、计划或交易。该脚本家庭时区固定 Asia/Singapore，须先确认符合新环境。
 - runtime 创建后仍 NOLOGIN，凭据／LOGIN 与 secret 绑定另行授权；账号配置和初次余额走正常业务入口，缺余额不能填零。
 - 隔离验证脚本 smoke_s6_operator_sql.py 只接受自建可销毁 Docker，不接受托管 DSN。已有线上库的未来迁移应另行审查，不能套用 fresh SQL。
 

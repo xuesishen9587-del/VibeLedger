@@ -26,20 +26,27 @@ import {
 } from "../components/ui";
 import { Schedules, ScheduleEditor } from "./Schedules";
 import { SpendingAnalysis } from "../components/SpendingAnalysis";
+import { IncomeSummary } from "../components/IncomeSummary";
+import { incomeCategory } from "../lib/format";
 import type { Transaction, Page, Spending } from "../types";
 export function TransactionEditor({
   record,
+  initialKind = "expense",
+  initialDate,
   onClose,
   onSaved,
 }: {
   record?: Transaction;
+  initialKind?: "expense" | "cash_income";
+  initialDate?: string;
   onClose: () => void;
   onSaved?: () => void;
 }) {
   const { api, accounts, categories, timezone, refresh, notify } = useApp();
-  const [kind, setKind] = useState(record?.transaction_type || "expense"),
+  const [kind, setKind] = useState(record?.transaction_type || initialKind),
     [voiding, setVoiding] = useState(false),
     [converting, setConverting] = useState(false);
+  const income = kind === "cash_income";
   const available = categories.filter(
     (c) =>
       c.status === "active" &&
@@ -49,7 +56,7 @@ export function TransactionEditor({
     return <ScheduleEditor replacement={record} onClose={onClose} />;
   return (
     <Modal
-      title={voiding ? "作废这笔记录" : record ? "修改这笔记录" : "新增记录"}
+      title={voiding ? "作废这笔记录" : record ? "修改这笔记录" : income ? "新增收入" : "新增记录"}
       onClose={onClose}
     >
       <ActionForm
@@ -104,7 +111,7 @@ export function TransactionEditor({
       >
         {voiding ? (
           <>
-            <p>作废后，这笔金额将从支出统计中移除，历史记录仍可追溯。</p>
+            <p>作废后，这笔金额将从收支统计中移除，历史记录仍可追溯。</p>
             <Field label="作废原因">
               <input name="reason" required />
             </Field>
@@ -128,7 +135,7 @@ export function TransactionEditor({
                   name="date"
                   type="date"
                   required
-                  defaultValue={record?.occurred_on || today(timezone)}
+                  defaultValue={record?.occurred_on || initialDate || today(timezone)}
                   max={today(timezone)}
                 />
               </Field>
@@ -152,13 +159,14 @@ export function TransactionEditor({
                 </select>
               </Field>
             </div>
-            <Field label="消费内容">
+            {income && <p className="income-advice">利息、分红可每月合记一笔。家庭内部转账、还款、退款和投资市值变化不计收入。</p>}
+            <Field label={income ? "收入项目" : "消费内容"}>
               <input
                 name="expense_content"
-                aria-label="消费内容"
+                aria-label={income ? "收入项目" : "消费内容"}
                 maxLength={160}
                 defaultValue={record?.expense_content || ""}
-                placeholder="例如：牛奶、纸巾"
+                placeholder={income ? "工资、年终奖或本月利息汇总" : "例如：牛奶、纸巾"}
               />
               <small>
                 {record && contentSource(record)
@@ -167,18 +175,19 @@ export function TransactionEditor({
                 可留空，之后再补充
               </small>
             </Field>
-            <Field label="商户">
+            <Field label={income ? "收入来源" : "商户"}>
               <input
                 name="merchant"
                 maxLength={240}
                 defaultValue={record?.merchant || ""}
-                placeholder="例如：京东、附近的餐厅"
+                placeholder={income ? "发放单位、赠与人或银行（可选）" : "例如：京东、附近的餐厅"}
               />
             </Field>
             <div className="form-grid">
               <Field label="分类">
                 <select
                   name="category"
+                  key={income ? "income" : "expense"}
                   required
                   defaultValue={record?.category_id || ""}
                 >
@@ -187,12 +196,12 @@ export function TransactionEditor({
                   </option>
                   {available.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name}
+                      {income ? incomeCategory(c.name) : c.name}
                     </option>
                   ))}
                 </select>
               </Field>
-              <Field label="账户">
+              <Field label={income ? "收款账户" : "账户"}>
                 <select name="account" defaultValue={record?.account_id || ""}>
                   <option value="">暂不选择</option>
                   {accounts
@@ -245,11 +254,12 @@ export function SpendingPage() {
   const [month, setMonth] = useState(today(timezone).slice(0, 7)),
     [category, setCategory] = useState(""),
     [account, setAccount] = useState(""),
+    [direction, setDirection] = useState(""),
     [search, setSearch] = useState(""),
     [missingContent, setMissingContent] = useState(false),
     [cursor, setCursor] = useState<string | null>(null),
-    [edit, setEdit] = useState<Transaction | true | null>(
-      location.hash.includes("/new") ? true : null,
+    [edit, setEdit] = useState<Transaction | true | "income" | null>(
+      location.hash.endsWith("/income") ? "income" : location.hash.includes("/new") ? true : null,
     ),
     [tab, setTab] = useState("transactions");
   const range = monthRange(month);
@@ -262,6 +272,7 @@ export function SpendingPage() {
           query({
             ...range,
             category_id: category,
+            transaction_type: direction,
             account_id: account,
             q: search,
             missing_content: missingContent ? true : undefined,
@@ -273,6 +284,7 @@ export function SpendingPage() {
   useEffect(() => {
     const listener = () => {
       if (location.hash.includes("/new")) setEdit(true);
+      if (location.hash.endsWith("/income")) setEdit("income");
     };
     window.addEventListener("hashchange", listener);
     return () => window.removeEventListener("hashchange", listener);
@@ -284,7 +296,7 @@ export function SpendingPage() {
   return (
     <>
       <Heading
-        title="日常支出"
+        title="收支明细"
         actions={
           <>
             <Button onClick={() => navigate("/statement")}>
@@ -310,7 +322,7 @@ export function SpendingPage() {
             className={tab === "transactions" ? "selected" : ""}
             onClick={() => setTab("transactions")}
           >
-            支出记录
+            收支记录
           </button>
           <button
             className={tab === "schedules" ? "selected" : ""}
@@ -348,7 +360,9 @@ export function SpendingPage() {
       ) : (
         <>
           <ErrorBox error={report.error} retry={report.reload} />
-          {report.data && (
+          {report.data?.month_summary ? (
+            <IncomeSummary key={month} report={report.data} add={() => setEdit("income")} />
+          ) : report.data && (
             <div className="stats-three">
               <Stat
                 accent
@@ -387,25 +401,33 @@ export function SpendingPage() {
             </div>
           )}
           <Card>
-            <div className="filters">
+            <div className="filters ledger-filters">
               <label className="search">
                 <Search size={16} />
                 <input
                   aria-label="搜索消费内容或商户"
                   value={search}
                   onChange={(e) => change(() => setSearch(e.target.value))}
-                  placeholder="找一笔消费…"
+                  placeholder="查项目、商户或收入来源…"
                 />
               </label>
+              <select aria-label="收支筛选" value={direction} onChange={e =>
+                change(() => { setDirection(e.target.value); setCategory(""); })}>
+                <option value="">全部收支</option>
+                <option value="cash_income">收入</option>
+                <option value="expense">消费</option>
+                <option value="refund">退款</option>
+              </select>
               <select
                 aria-label="分类筛选"
                 value={category}
                 onChange={(e) => change(() => setCategory(e.target.value))}
               >
                 <option value="">全部分类</option>
-                {categories.map((c) => (
+                {categories.filter(c => !direction || c.category_type ===
+                  (direction === "cash_income" ? "income" : "expense")).map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name}
+                    {c.category_type === "income" ? incomeCategory(c.name) : c.name}
                   </option>
                 ))}
               </select>
@@ -443,7 +465,7 @@ export function SpendingPage() {
                     <thead>
                       <tr>
                         <th>日期</th>
-                        <th>消费内容 / 商户</th>
+                        <th>项目 / 交易对方</th>
                         <th>分类</th>
                         <th>账户</th>
                         <th className="amount">金额</th>
@@ -476,12 +498,12 @@ export function SpendingPage() {
                           <td
                             className={
                               "amount " +
-                              (t.transaction_type === "refund"
+                              (t.transaction_type !== "expense"
                                 ? "positive"
                                 : "")
                             }
                           >
-                            {t.transaction_type === "refund" ? "+" : ""}
+                            {t.transaction_type !== "expense" ? "+" : "−"}
                             {money(t.original_amount, t.original_currency)}
                             <small>{t.original_currency}</small>
                           </td>
@@ -522,10 +544,12 @@ export function SpendingPage() {
       )}
       {edit && (
         <TransactionEditor
-          record={edit === true ? undefined : edit}
+          record={typeof edit === "object" ? edit : undefined}
+          initialKind={edit === "income" ? "cash_income" : "expense"}
+          initialDate={edit === "income" && range.to < today(timezone) ? range.to : undefined}
           onClose={() => {
             setEdit(null);
-            if (location.hash.includes("/new")) navigate("/spending");
+            if (location.hash.includes("/new") || location.hash.endsWith("/income")) navigate("/spending");
           }}
         />
       )}

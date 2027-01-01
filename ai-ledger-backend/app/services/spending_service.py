@@ -6,6 +6,7 @@ from uuid import uuid4
 from app.domain.spending import fail, money, money_text, business_date, metadata_reasons
 from app.repositories import spending as repo, simplified_schema as settings
 from app.repositories import audit
+from app.services import income_months
 from app.domain.expense_content import content_fields
 from app.services.durable_commands import execute_durable_command, get_audit_actor_info
 
@@ -31,6 +32,8 @@ def record_audit(conn, actor, receipt_id, row, action, before=None, reason=None,
         entity_type="transaction", entity_id=row["id"], action=action,
         actor_user_id=user, actor_device_id=device, source_request_id=receipt_id,
         before_data=serialize(before) if before else None, after_data=after, reason=reason)
+    if action in ("create", "update", "void"):
+        income_months.income_changed(conn, actor, receipt_id, row, before)
 
 
 def require_record(conn, household_id, transaction_id, expected_version=None):

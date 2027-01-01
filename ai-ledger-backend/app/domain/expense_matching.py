@@ -210,6 +210,41 @@ _CATEGORY_NAMES = {
 }
 
 
+_INCOME_TERMS = {
+    "salary": r"工资|薪资|薪水|奖金|津贴|薪酬|\b(?:salary|payroll|bonus|wages?)\b",
+    "giftincome": r"红包|礼金|赠与|压岁钱|\b(?:gift|red packet)\b",
+    "interest": r"利息|结息|股息|分红|\b(?:interest|dividends?)\b",
+    "otherincome": r"其他收入|其它收入|\bother income\b",
+}
+
+
+def income_purpose(note, categories, *, content=None, merchant=None):
+    for value in (note, content, merchant):
+        text = normalize(value)
+        if not text:
+            continue
+        found = [c for c in categories if phrase(text, c["name"]) or
+                 (key(c["name"]) in _INCOME_TERMS and re.search(_INCOME_TERMS[key(c["name"])], text))]
+        if found:
+            return Choice(conflict=True) if _NEGATED.search(text) else _one(found)
+    return Choice()
+
+
+def direction_conflict(intent, note, content, merchant):
+    """A note can stop automatic posting, never prove receipt of money."""
+    text = normalize(" ".join(filter(None, (note, content, merchant))))
+    internal = re.search(r"家庭内部|夫妻互转|自己转给自己|本人互转|本人账户转账|自有账户|信用卡还款|"
+                         r"还信用卡|内部转账|own account|internal transfer|card repayment", text)
+    if internal:
+        return True
+    if intent == "cash_income":
+        return bool(re.search(r"退款|退货|退回|退费|支付成功|发出红包|发红包|扣款|refund|paid to", text))
+    if intent == "expense":
+        return bool(re.search(r"工资到账|工资收入|收到红包|收到礼金|奖金到账|利息入账|退款到账|"
+                              r"^(工资|薪资|收入|分红|奖金|salary)(\s|$)", normalize(note)))
+    return False
+
+
 def purpose(note, categories, *, content=None, merchant=None, revision=False):
     text = normalize(note)
     active = {}

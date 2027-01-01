@@ -75,3 +75,14 @@ def create_expense(payload: CreateExpenseRequest, actor=Depends(require_device_a
                    conn=Depends(get_db_connection), model=Depends(get_capture_model), provider=Depends(get_fx_provider)):
     factory = capture_receipts.connection_factory(conn)
     return capture_response(expense_capture.process(factory, actor, payload.model_dump(), model, provider))
+
+
+@router.post("/preview", responses={200: {"model": ExpenseCaptureResponse}, 202: {"model": ExpenseCaptureResponse}})
+def preview_expense(payload: CreateExpenseRequest, actor=Depends(require_browser_auth),
+                    conn=Depends(get_db_connection), model=Depends(get_capture_model)):
+    """Recognize one screenshot for browser review. Only a separate confirmation may post it."""
+    factory = capture_receipts.connection_factory(conn)
+    data = {**payload.model_dump(), "client_version": "web-batch-v1"}
+    result, status = expense_capture.process(factory, actor, data, model, review_only=True)
+    return JSONResponse(result, status_code=status, headers={"Cache-Control": "private, no-store",
+                        **({"Retry-After": "2"} if status == 202 else {})})

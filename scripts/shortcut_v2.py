@@ -352,11 +352,86 @@ def build(workflow, *, acceptance=False):
     return result
 
 
+def upgrade_v2(workflow):
+    """Apply the same 2.1 changes to a local V2 export or the builder's V2 output."""
+    validate_http_bindings(workflow)
+    validate_condition_bindings(workflow)
+    result = deepcopy(workflow)
+    actions = result["WFWorkflowActions"]
+
+    def by_name(name):
+        return [a["WFWorkflowActionParameters"] for a in actions
+                if a["WFWorkflowActionIdentifier"] == PREFIX + name]
+
+    if (len(by_name("takescreenshot")) != 1 or len(by_name("image.resize")) != 1
+            or len(by_name("image.convert")) != 1 or len(by_name("file.delete")) != 3
+            or not all(p["WFInput"] == token("PENDING_FILE") for p in by_name("file.delete"))
+            or not {"REQUEST_ID", "ROW_VERSION", "NOTE", "PENDING_FILE", "STATUS"}.issubset(
+                p["WFVariableName"] for p in by_name("setvariable"))):
+        raise ValueError("Expected the original V2 layout.")
+    by_name("image.resize")[0]["WFImageResizeWidth"] = "1080"
+    by_name("image.convert")[0].update(WFImageFormat="JPEG", WFImageCompressionQuality=0.82,
+                                       WFImagePreserveMetadata=False)
+    by_name("ask")[0]["WFAskActionPrompt"] = "备注（可留空）可同时写用途、分类和支付账户"
+    # Only the three server-side draft menus can hand off. Never forget a
+    # processing/unknown receipt, even after cancelling an iOS input dialog.
+    found = set()
+    title = "留到网页待处理"
+    for index in range(len(actions) - 1, -1, -1):
+        action = actions[index]
+        p = action["WFWorkflowActionParameters"]
+        if action["WFWorkflowActionIdentifier"] != PREFIX + "choosefrommenu" or p["WFControlFlowMode"] != 0:
+            continue
+        items = p["WFMenuItems"]
+        if p.get("WFMenuPrompt") == "请求尚未结束或网络返回异常，请保留原请求恢复。":
+            # Older V2 exports share one recovery menu for both outcomes.
+            prompt = Builder([])
+            processing = prompt.condition(token("STATUS"), "processing")
+            prompt.set("RECOVERY_PROMPT", prompt.add("gettext", WFTextActionText="识别仍在进行，请稍后查询。无需再次上传。"))
+            prompt.otherwise(processing)
+            prompt.set("RECOVERY_PROMPT", prompt.add("gettext", WFTextActionText="暂时无法确认是否已保存。请查询原请求，避免重复记账。"))
+            prompt.end(processing)
+            p["WFMenuPrompt"] = token_text(("RECOVERY_PROMPT",))
+            actions[index:index] = prompt.actions
+        if items not in (["稍后在网页处理", "取消"], ["补充信息", "取消"], ["确认保存", "补充信息", "取消"]):
+            continue
+        found.add(items[0])
+        group = p["GroupingIdentifier"]
+        splits = [i for i, a in enumerate(actions) if
+                  a["WFWorkflowActionParameters"].get("GroupingIdentifier") == group and
+                  a["WFWorkflowActionParameters"].get("WFControlFlowMode") == 1]
+        if [actions[i]["WFWorkflowActionParameters"]["WFMenuItemTitle"] for i in splits] != items:
+            raise ValueError("Unexpected draft menu.")
+        b = Builder([])
+        b.add("choosefrommenu", GroupingIdentifier=group, WFControlFlowMode=1, WFMenuItemTitle=title)
+        for name in ("REQUEST_ID", "ROW_VERSION"):
+            missing = b.condition(token(name), "")
+            b.message("草稿信息不完整，下次运行将恢复原请求。")
+            b.stop()
+            b.end(missing)
+        b.add("file.delete", WFInput=token("PENDING_FILE"), WFDeleteImmediatelyDelete=True)
+        b.stop()
+        if items[0] == "稍后在网页处理":
+            if splits[1] != splits[0] + 2 or actions[splits[0]+1]["WFWorkflowActionIdentifier"] != PREFIX + "exit":
+                raise ValueError("Unexpected handoff action.")
+            items[0] = title
+            actions[splits[0]:splits[1]] = b.actions
+        else:
+            items.insert(-1, title)
+            actions[splits[-1]:splits[-1]] = b.actions
+    if found != {"稍后在网页处理", "补充信息", "确认保存"}:
+        raise ValueError("Missing original V2 draft menus.")
+    validate_http_bindings(result)
+    validate_condition_bindings(result)
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, help="Decoded private plist outside Git (not the AEA container)")
     parser.add_argument("output", type=Path, help="Unsigned .shortcut outside Git")
     parser.add_argument("--acceptance", action="store_true")
+    parser.add_argument("--from-v2", action="store_true", help="Upgrade an existing V2 instead of a V1 export")
     args = parser.parse_args()
     repo = Path(__file__).resolve().parents[1]
     if any(p.resolve().is_relative_to(repo) for p in (args.input, args.output)):
@@ -364,9 +439,13 @@ def main():
     data = args.input.read_bytes()
     if data[:4] == b"AEA1":
         parser.error("Decode the AEA container in a trusted local environment first; do not dump it to logs.")
-    result = build(plistlib.loads(data), acceptance=args.acceptance)
+    if args.from_v2 and args.acceptance:
+        parser.error("Create the synthetic acceptance workflow from V1 only.")
+    original = plistlib.loads(data)
+    result = upgrade_v2(original if args.from_v2 else build(original, acceptance=args.acceptance))
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_bytes(plistlib.dumps(result, fmt=plistlib.FMT_BINARY))
+    with args.output.open("xb") as stream:
+        stream.write(plistlib.dumps(result, fmt=plistlib.FMT_BINARY))
     print(f"Generated unsigned candidate: {len(result['WFWorkflowActions'])} actions; Mac signing and iPhone acceptance required.")
 
 

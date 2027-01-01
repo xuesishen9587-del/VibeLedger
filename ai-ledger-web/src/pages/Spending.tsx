@@ -1,6 +1,6 @@
 import { ExpenseLabel, contentSource } from "../components/ExpenseLabel";
 import { useEffect, useState } from "react";
-import { Plus, FileUp, Pencil, Search } from "lucide-react";
+import { Plus, FileUp, Images, Pencil, Search } from "lucide-react";
 import { useApp, useResource, navigate } from "../lib/context";
 import { query } from "../lib/api";
 import {
@@ -290,6 +290,10 @@ export function SpendingPage() {
             <Button onClick={() => navigate("/statement")}>
               <FileUp size={16} />
               导入账单
+            </Button>
+            <Button onClick={() => navigate("/capture")}>
+              <Images size={16} />
+              截图记账
             </Button>
             <Button kind="primary" onClick={() => setEdit(true)}>
               <Plus size={16} />

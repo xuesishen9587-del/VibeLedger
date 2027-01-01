@@ -1,4 +1,4 @@
-"""Local browser acceptance fixture: real API/JWT/DB, deterministic PDF parser.
+"""Local browser acceptance fixture: real API/JWT/DB, deterministic PDF and image parsers.
 
 Never imported by the product. Requires an explicitly local test database.
 """
@@ -56,6 +56,8 @@ try:
     from app.main import create_app
     from app.api.routes.statements import get_statement_parser
     from app.api.routes.transactions import get_fx_provider
+    from app.api.routes.expenses import get_capture_model
+    from app.services.gemini_service import MockGeminiService, ExpenseExtractionResult
 
     class Parser:
         def parse(self, *_):
@@ -69,6 +71,10 @@ try:
     app = create_app()
     app.dependency_overrides[get_statement_parser] = lambda: Parser()
     app.dependency_overrides[get_fx_provider] = lambda: None
+    app.dependency_overrides[get_capture_model] = lambda: MockGeminiService(ExpenseExtractionResult(
+        occurred_on=datetime.now(timezone.utc).date(), merchant="截图验收店", original_amount="38.50",
+        original_currency="CNY", category="日常", payment_mode="one_off", intent="expense",
+        date_evidence="visible", field_confidence={k: .99 for k in ("amount", "currency", "date", "intent", "category")}))
     uvicorn.run(app, host="127.0.0.1", port=8019, log_level="warning")
 finally:
     drop_test_schema(test_schema)

@@ -58,7 +58,7 @@ export class Api {
         signal: AbortSignal.any([
           this.controller.signal,
           AbortSignal.timeout(
-            init.body instanceof FormData || path === "/balance-captures"
+            init.body instanceof FormData || path === "/balance-captures" || path === "/expenses/preview"
               ? 130000
               : 30000,
           ),

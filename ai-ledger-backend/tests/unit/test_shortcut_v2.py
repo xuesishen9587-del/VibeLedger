@@ -199,6 +199,41 @@ class ShortcutFlowTests(TestCase):
         self.assertEqual(flow.screenshots, 1)
         self.assertIn("金额：28.50 CNY", flow.summaries[0])
 
+    def test_v21_draft_handoff_releases_only_local_pending_file(self):
+        candidate = shortcut.upgrade_v2(self.workflow)
+        for scenario in ("missing", "revise", "installment"):
+            with self.subTest(scenario=scenario):
+                state = mock_api.State()
+                state.scenario = scenario
+                flow = Simulator(candidate, state, answers=["用途"], choices=["留到网页待处理"]).run()
+                self.assertFalse(flow.files)
+                self.assertEqual(len(flow.requests), 1)
+                self.assertEqual(flow.requests[0][2]["note"], "用途")
+                self.assertEqual(state.counts["transactions"], 0)
+        with self.assertRaises(ValueError):
+            shortcut.upgrade_v2(candidate)
+
+    def test_v21_preserves_unknown_requests_and_typed_bindings(self):
+        candidate = shortcut.upgrade_v2(shortcut.build(fixture(), acceptance=True))
+        candidate = plistlib.loads(plistlib.dumps(candidate, fmt=plistlib.FMT_BINARY))
+        shortcut.validate_http_bindings(candidate)
+        shortcut.validate_condition_bindings(candidate)
+        self.state.scenario = "processing"
+        flow = Simulator(candidate, self.state, answers=["http://localhost/api/v1", ""], choices=["稍后恢复"]).run()
+        self.assertNotIn("留到网页待处理", flow.menus[0][1])
+        self.assertTrue(flow.files)
+        self.assertEqual(len(flow.requests), 1)
+
+    def test_v21_upgrades_shared_recovery_prompt_and_keeps_unknown_key(self):
+        for action in self.workflow["WFWorkflowActions"]:
+            p = action["WFWorkflowActionParameters"]
+            if p.get("WFMenuPrompt") == "暂时无法确认是否已保存。请查询原请求，避免重复记账。":
+                p["WFMenuPrompt"] = "请求尚未结束或网络返回异常，请保留原请求恢复。"
+        self.state.capture = lambda _: ({"error": {"code": "unexpected"}}, False)
+        flow = Simulator(shortcut.upgrade_v2(self.workflow), self.state, answers=[""], choices=["稍后恢复"]).run()
+        self.assertIn("暂时无法确认", flow.menus[0][0])
+        self.assertTrue(flow.files)
+
     def test_note_is_not_correction_and_summary_has_six_fields(self):
         flow = Simulator(self.workflow, self.state, answers=["测试备注"]).run()
         self.assertEqual(flow.requests[0][2]["note"], "测试备注")

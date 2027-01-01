@@ -30,6 +30,16 @@ test("production static handler serves the favicon as SVG for GET and HEAD", asy
   const head = await fetch(base + "/favicon.svg", { method: "HEAD" });
   assert.equal(head.status, 200);
   assert.equal(await head.text(), "");
+  const manifest = await fetch(base + "/manifest.webmanifest");
+  assert.equal(manifest.headers.get("content-type"), "application/manifest+json");
+  const app = await manifest.json();
+  assert.equal(app.start_url, "/#/capture");
+  for (const icon of app.icons) {
+    const file = await fetch(base + icon.src);
+    assert.equal(file.headers.get("content-type"), "image/png");
+    const image = Buffer.from(await file.arrayBuffer());
+    assert.equal(image.readUInt32BE(16) + "x" + image.readUInt32BE(20), icon.sizes);
+  }
   assert.match(
     await readFile(new URL("../index.html", import.meta.url), "utf8"),
     /rel="icon"[^>]+href="\/favicon.svg"/,

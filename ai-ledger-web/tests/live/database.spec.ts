@@ -102,5 +102,32 @@ test("browser → same-origin proxy → JWT-protected API → PostgreSQL writes 
     await request.get("/api/v1/reports/wealth", { headers })
   ).json();
   expect(wealth.net_worth).toBe("1000.00");
+  // Identical images are both drafts before posting. The second must stop at
+  // confirmation after the first becomes a duplicate candidate.
+  await page.goto("/#/capture");
+  await expect(page.getByText("从相册选一张或多张")).toBeVisible();
+  const file = { name: "test.png", mimeType: "image/png", buffer: await page.screenshot() };
+  await page.getByLabel("选择消费截图").setInputFiles([file, file]);
+  await page.getByLabel("第 1 张备注").fill("截图甲");
+  await page.getByLabel("第 2 张备注").fill("截图乙");
+  await page.getByText("开始识别 2 张").click();
+  await expect(page.getByText("确认保存 2 笔")).toBeEnabled();
+  const list = async () => (await (await request.get("/api/v1/transactions?limit=100", { headers })).json()).items;
+  expect(await list()).toHaveLength(42);
+  await page.getByLabel("保存第 1 笔").uncheck();
+  await expect(page.getByText("确认保存 1 笔")).toBeVisible();
+  await page.getByLabel("保存第 1 笔").check();
+  await page.getByText("确认保存 2 笔").click();
+  await expect(page.getByText("共 2 张 · 已保存 1 笔")).toBeVisible();
+  await expect(page.getByText("可能已经记过，请核对已有记录。")).toBeVisible();
+  const posted = await list();
+  expect(posted).toHaveLength(43);
+  expect(posted.find((r: { merchant: string }) => r.merchant === "截图验收店").remarks).toBe("截图甲");
+  await page.getByText("单独核对").click();
+  await expect(editor.getByLabel("备注", { exact: true })).toHaveValue("截图乙");
+  await editor.getByText("放弃这次识别").click();
+  await editor.getByText("确认放弃").click();
+  await expect(page.getByText("本次未入账。")).toBeVisible();
+  expect(await list()).toHaveLength(43);
   expect(faults).toEqual([]);
 });

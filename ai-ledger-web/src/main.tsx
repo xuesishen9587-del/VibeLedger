@@ -37,6 +37,7 @@ const StatementPage = lazy(() =>
 const ReviewPage = lazy(() =>
   import("./pages/Review").then((m) => ({ default: m.ReviewPage })),
 );
+const CapturePage = lazy(() => import("./pages/Capture"));
 const SettingsPage = lazy(() =>
   import("./pages/Settings").then((m) => ({ default: m.SettingsPage })),
 );
@@ -257,7 +258,9 @@ function Shell({
             <Recovery />
             <GeminiMonitor>
               <Suspense fallback={<Loading />}>
-                {route.startsWith("/statement") ? (
+                {route === "/capture" ? (
+                  <CapturePage />
+                ) : route.startsWith("/statement") ? (
                   <StatementPage identity={route.split("/")[2]} />
                 ) : route.startsWith("/spending") ? (
                   <ScheduleCatchUp key="spending"><SpendingPage /></ScheduleCatchUp>
@@ -282,13 +285,13 @@ function Shell({
             {toast}
           </div>
         )}
-        <button
+        {route !== "/capture" && <button
           className="mobile-add"
           aria-label="记一笔"
           onClick={() => navigate("/spending/new")}
         >
           <Plus />
-        </button>
+        </button>}
       </div>
     </AppContext.Provider>
   );
@@ -319,7 +322,7 @@ function Navigation({ route }: { route: string }) {
             href={"#" + P}
             aria-current={
               route.startsWith(P) ||
-              (P === "/spending" && route.startsWith("/statement"))
+              (P === "/spending" && (route.startsWith("/statement") || route === "/capture"))
                 ? "page"
                 : undefined
             }

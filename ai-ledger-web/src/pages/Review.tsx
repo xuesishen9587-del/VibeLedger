@@ -40,7 +40,7 @@ import type {
   StatementDraft,
   Schedule,
 } from "../types";
-type ExpenseDraft = {
+export type ExpenseDraft = {
   payment_mode?: "one_off" | "installment" | null;
   total_periods?: number | null;
   action?: "record_full_purchase" | "use_schedule_period" | null;
@@ -53,13 +53,15 @@ type ExpenseDraft = {
   merchant: string;
   expense_content?: string | null;
   expense_content_source?: string | null;
-  from_account?: { id: string };
-  category?: { id: string };
+  from_account?: { id: string; name?: string };
+  category?: { id: string; name?: string };
+  duplicate_ids?: string[];
+  learned?: Record<string, unknown>;
   remarks?: string;
 };
 type CaptureDraft = { rows: BalanceRow[]; acknowledge_evidence: boolean };
 type AnyDraft = StatementDraft | ExpenseDraft | CaptureDraft;
-function CaptureEditor({
+export function CaptureEditor({
   receipt,
   onClose,
 }: {
@@ -74,6 +76,7 @@ function CaptureEditor({
     balance ? (current.draft as CaptureDraft).rows : [],
   );
   const d = current.draft as ExpenseDraft;
+  const duplicates = d.duplicate_ids || [];
   const [paymentMode, setPaymentMode] = useState(d.payment_mode || ""),
     [action, setAction] = useState(d.action || ""),
     [converting, setConverting] = useState(false);
@@ -195,8 +198,12 @@ function CaptureEditor({
               body: JSON.stringify(body),
             });
             setCurrent(result);
+            const matches = (result.draft as ExpenseDraft).duplicate_ids || [];
+            const reviewedDuplicate = duplicates.length > 0 && f.has("separate") &&
+              matches.length > 0 && matches.every(id => duplicates.includes(id));
             if (result.warnings.some(w => balance ||
-                !["MISSING_ACCOUNT", "CATEGORY_UNCERTAIN"].includes(w.code)))
+                (!["MISSING_ACCOUNT", "CATEGORY_UNCERTAIN"].includes(w.code) &&
+                  !(w.code === "POSSIBLE_DUPLICATE" && reviewedDuplicate))))
               throw new Error("还有几处需要核对，已在上方列出。");
             result = await api.request<typeof receipt>(base + "/confirm", {
               method: "POST",
@@ -434,6 +441,12 @@ function CaptureEditor({
             <Field label="备注">
               <input name="remarks" defaultValue={d.remarks || ""} />
             </Field>
+            {duplicates.length > 0 && (
+              <label className="check" key={duplicates.join(",")}>
+                <input type="checkbox" name="separate" />
+                已核对相似记录，仍要另记一笔
+              </label>
+            )}
           </>
         )}
         {!discard && (

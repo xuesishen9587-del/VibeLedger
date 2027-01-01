@@ -682,6 +682,168 @@ async function login(page: Page) {
   await page.getByRole("button", { name: "登录" }).click();
   await expect(page.getByRole("heading", { name: "总览" })).toBeVisible();
 }
+async function receiptImage(page: Page, title = "社区超市", amount = "38.50") {
+  const image = await page.context().newPage();
+  await image.setViewportSize({ width: 260, height: 455 });
+  await image.setContent('<body style="background:#eef2ef;font:14px sans-serif;text-align:center;margin:18px">' +
+    '<main style="background:white;padding:24px 10px 92px;border-radius:12px">' +
+    '<span style="color:green">✓ 支付成功</span><h3>' + title + '</h3><h1>¥ ' + amount +
+    '</h1><hr><p>2026-01-02</p><p>家庭信用卡</p></main></body>');
+  const buffer = await image.screenshot();
+  await image.close();
+  return { name: "fixture.png", mimeType: "image/png", buffer };
+}
+
+function draftFor(request_id: string, remarks = "家庭采购") {
+  return {
+    request_id, status: "needs_confirmation", row_version: 2,
+    warnings: [] as { code: string }[], confirmation_ready: true, next_action: "confirm",
+    draft: {
+      occurred_on: "2026-01-02", merchant: "社区超市", original_amount: "38.50",
+      original_currency: "CNY", payment_mode: "one_off", intent: "expense", remarks,
+      category: { id: "food", name: "餐饮美食" }, from_account: account,
+    },
+  };
+}
+
+test("screenshot batch on mobile keeps notes separate, gates warnings and confirms serially", async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await setup(page);
+  const notes: string[] = [], keys: string[] = [], confirmed: string[] = [];
+  let inFlight = false;
+  await page.route("**/api/v1/expenses/preview", async route => {
+    expect(inFlight).toBe(false);
+    inFlight = true;
+    const body = route.request().postDataJSON();
+    keys.push(body.idempotency_key);
+    notes.push(body.note);
+    expect(body.image.mime_type).toBe("image/png");
+    const json = draftFor("item" + notes.length, body.note);
+    if (notes.length === 2) {
+      json.draft.merchant = "鲜花小店";
+      json.draft.original_amount = "56.00";
+      json.warnings = [{ code: "CAPTURE_CONFLICT_CATEGORY" }];
+    }
+    inFlight = false;
+    return route.fulfill({ json });
+  });
+  await page.route("**/api/v1/ingestion-requests/*/confirm", async r => {
+    expect(r.request().postDataJSON().expected_version).toBe(2);
+    confirmed.push(r.request().url().split("/").at(-2)!);
+    return r.fulfill({ json: { status: "committed", display_summary: "已保存到日常支出。" } });
+  });
+  await login(page);
+  await page.getByRole("button", { name: "截图记账" }).click();
+  await expect(page.getByText("从相册选一张或多张")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("welcome.png") });
+  const a = await receiptImage(page);
+  await page.getByLabel("选择消费截图").setInputFiles([a, await receiptImage(page, "鲜花小店", "56.00")]);
+  await page.getByLabel("第 1 张备注").fill("家庭采购");
+  await page.getByLabel("第 2 张备注").fill("送给父母");
+  expect(notes).toEqual([]);
+  await page.screenshot({ path: info.outputPath("notes.png") });
+  await page.getByRole("button", { name: "开始识别 2 张" }).click();
+  const save = page.getByRole("button", { name: "确认保存 1 笔" });
+  await expect(save).toBeEnabled();
+  expect(notes).toEqual(["家庭采购", "送给父母"]);
+  expect(new Set(keys).size).toBe(2);
+  expect(confirmed).toEqual([]);
+  await expect(page.getByLabel("保存第 2 笔")).toHaveCount(0);
+  const stored = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]));
+  expect(stored).not.toContain("家庭采购");
+  expect(stored).not.toContain(a.buffer.toString("base64").substring(0, 100));
+  await page.screenshot({ path: info.outputPath("review.png") });
+  await page.getByRole("button", { name: "单独核对" }).click();
+  await expect(page.getByRole("dialog")).toContainText("请核对这笔消费的用途");
+  await page.route("**/api/v1/ingestion-requests/by-key/*", r => r.fulfill({ json: {
+    ...draftFor("item2"), warnings: [{ code: "CAPTURE_CONFLICT_CATEGORY" }],
+  }}));
+  await page.keyboard.press("Escape");
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(page.getByText("共 2 张 · 已保存 1 笔")).toBeVisible();
+  expect(confirmed).toEqual(["item1"]);
+  await page.getByText("留到网页待处理").click();
+  await page.getByText("清除已结束项").click();
+  await expect(page.getByText("从相册选一张或多张")).toBeVisible();
+});
+
+test("screenshot batch recovers by original key after refresh without reupload and cancels a missing key", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 768 });
+  await setup(page);
+  const keys: string[] = [];
+  let cancelled = "";
+  await page.route("**/api/v1/expenses/preview", async r => {
+    keys.push(r.request().postDataJSON().idempotency_key);
+    return r.abort();
+  });
+  let ready = false;
+  await page.route("**/api/v1/ingestion-requests/by-key/*", r => {
+    const key = r.request().url().split("/").pop();
+    expect(keys).toContain(key);
+    if (key === keys[1]) return r.fulfill({ status: 404, json: { error: { code: "REQUEST_NOT_FOUND" } } });
+    return r.fulfill({ json: ready ? draftFor("item") : { status: "processing" } });
+  });
+  await page.route("**/api/v1/ingestion-requests/by-key/*/cancel", r => {
+    cancelled = r.request().url().split("/").at(-2)!;
+    return r.fulfill({ json: { status: "rejected" } });
+  });
+  await login(page);
+  await page.goto("/#/capture");
+  const a = await receiptImage(page);
+  await page.getByLabel("选择消费截图").setInputFiles([a, a]);
+  await page.getByRole("button", { name: "开始识别 2 张" }).click();
+  await expect(page.getByText("仍在识别")).toBeVisible();
+  await expect(page.getByText("还未查到")).toBeVisible();
+  ready = true;
+  await page.reload();
+  await expect(page.getByLabel("保存第 1 笔")).not.toBeChecked();
+  await expect(page.getByText("还未查到")).toBeVisible();
+  await expect(page.getByText("确认保存 0 笔")).toBeDisabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.getByText("取消原请求").click();
+  await page.getByText("确认取消请求").click();
+  await expect(page.getByText("本次未入账。")).toBeVisible();
+  expect(cancelled).toBe(keys[1]);
+  expect(keys).toHaveLength(2);
+});
+
+test("screenshot batch isolates terminal failures and never repeats a stale confirmation", async ({ page }) => {
+  await setup(page);
+  const keys: string[] = [];
+  let confirms = 0;
+  await page.route("**/api/v1/expenses/preview", r => {
+    const body = r.request().postDataJSON();
+    keys.push(body.idempotency_key);
+    if (keys.length === 1) return r.fulfill({ status: 503, json: { status: "failed" } });
+    return r.fulfill({ json: draftFor("valid") });
+  });
+  await page.route("**/api/v1/ingestion-requests/by-key/*", r => {
+    if (r.request().url().endsWith(keys[0])) return r.fulfill({ json: { status: "failed" } });
+    return r.fulfill({ json: { ...draftFor("valid", "家庭成员刚刚修改"), row_version: 3 } });
+  });
+  await page.route("**/api/v1/ingestion-requests/valid/confirm", r => {
+    confirms++;
+    return r.fulfill({ status: 409, json: { error: { code: "DRAFT_CHANGED" } } });
+  });
+  await login(page);
+  await page.goto("/#/capture");
+  const image = await receiptImage(page);
+  await page.getByLabel("选择消费截图").setInputFiles([image, image]);
+  await page.getByLabel("第 1 张备注").fill("单独重试");
+  await page.getByText("开始识别 2 张").click();
+  await page.getByText("确认保存 1 笔").click();
+  await expect(page.getByText("家庭成员刚刚修改")).toBeVisible();
+  await expect(page.getByText("确认保存 0 笔")).toBeDisabled();
+  await page.getByText("放回待识别列表").click();
+  await expect(page.getByLabel("第 1 张备注")).toHaveValue("单独重试");
+  expect(keys).toHaveLength(2);
+  await page.getByText("开始识别 1 张").click();
+  await expect(page.getByText("确认保存 1 笔")).toBeEnabled();
+  expect(new Set(keys).size).toBe(3);
+  expect(confirms).toBe(1);
+});
+
 test("mobile model alerts explain recommendations without switching models", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   const fixture = await setup(page);

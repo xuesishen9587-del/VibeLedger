@@ -305,9 +305,9 @@ def pending_response(conn, actor, row, *, recovery=False):
     return receipts.response(row, recovery=recovery)
 
 
-def finalize(conn, actor, row, proposed, confirming=False):
+def finalize(conn, actor, row, proposed, confirming=False, *, review_only=False):
     draft, fields, blocked = validate_draft(conn, actor, proposed, row, confirming=confirming)
-    if blocked:
+    if blocked or review_only:
         draft.setdefault("_before_review", learning.selected(draft))
         return receipts.response(receipts.draft(conn, actor, row, draft))
     if draft.get("action") == "use_schedule_period":
@@ -386,17 +386,19 @@ def _learned_proposal(conn, actor, proposed, accounts, categories, digest, evide
     return candidate
 
 
-def process(factory, actor, payload, model, fx_provider=None):
+def process(factory, actor, payload, model, fx_provider=None, *, review_only=False):
     started = time.monotonic()
     raw, mime = decode_image(payload["image"])
     captured_at = payload["captured_at"]
     if captured_at > datetime.now(timezone.utc):
         fail("INVALID_CAPTURE_DATE", "Capture timestamp cannot be in the future.")
     digest = hashlib.sha256(raw).hexdigest()
-    request_hash = compute_command_hash("POST /api/v1/expenses", {"image_sha256": digest, "mime_type": mime,
+    operation = "POST /api/v1/expenses/preview" if review_only else "POST /api/v1/expenses"
+    request_hash = compute_command_hash(operation, {"image_sha256": digest, "mime_type": mime,
         "captured_at": captured_at.astimezone(timezone.utc).isoformat(), "client_version": payload.get("client_version"), "note": payload.get("note")})
     with receipts.session(factory) as conn:
-        row, inserted = receipts.reserve(conn, actor, payload["idempotency_key"], request_hash, digest, captured_at, payload.get("client_version"))
+        row, inserted = receipts.reserve(conn, actor, payload["idempotency_key"], request_hash, digest,
+                                         captured_at, payload.get("client_version"), operation=operation)
         if not inserted:
             return pending_response(conn, actor, row)
         accounts, categories = references(conn, actor.household_id, uploader_user_id=actor.user_id)
@@ -406,6 +408,10 @@ def process(factory, actor, payload, model, fx_provider=None):
         with request_context(row["id"], deadline=started + 42, retry_guard=_retry_guard(factory, actor, row)):
             result = model.extract_expense(raw, mime, payload.get("note"), accounts, categories, captured_at=captured_at)
         proposed = initial_draft(result, captured_at, household, accounts, categories, actor.user_id, note=payload.get("note"))
+        # A library upload can be months old. Neither upload time nor file modification
+        # time is evidence of the purchase date, even for a "just paid" screen.
+        if review_only and proposed["date_evidence"] != "visible":
+            proposed.update(occurred_on=None, date_source="receipt", date_evidence="uncertain")
         if time.monotonic() - started >= 45:
             with request_context(row["id"]):
                 log_failure("expense_extract", "capture_deadline", TimeoutError())
@@ -437,7 +443,7 @@ def process(factory, actor, payload, model, fx_provider=None):
             return receipts.response(receipts.rejected(conn, actor, current, "这张截图不是可直接记账的消费，请到网页处理退款或其他记录。"))
         if proposed["intent"] == "expense":
             proposed = _learned_proposal(conn, actor, proposed, accounts, categories, digest, result.account_evidence)
-        return finalize(conn, actor, current, proposed)
+        return finalize(conn, actor, current, proposed, review_only=review_only)
 
 
 def confirm(factory, actor, identity, expected_version=None, fx_provider=None):

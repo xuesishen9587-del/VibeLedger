@@ -91,6 +91,61 @@ class TestS2CaptureDb(BaseDbTestCase):
     def edit(self, identity, **fields):
         return self.client.patch(f"/api/v1/ingestion-requests/{identity}/draft", json=fields)
 
+    def preview(self, key, note="午餐"):
+        return self.client.post("/api/v1/expenses/preview", json={"idempotency_key": key,
+            "captured_at": "2026-01-02T12:00:00+08:00", "note": note, "client_version": "shortcut",
+            "image": {"mime_type": "image/png", "base64": self.image}})
+
+    def test_browser_batch_explicit_confirmation_and_duplicate_at_save(self):
+        key = str(uuid4())
+        self.assertEqual(self.preview(key).status_code, 403)
+        self.actor = self.browser
+        self.assertEqual(self.capture().status_code, 403)
+        first = self.preview(key).json()
+        self.assertEqual(first["status"], "needs_confirmation")
+        self.assertTrue(first["confirmation_ready"])
+        self.assertEqual(first["draft"]["remarks"], "午餐")
+        self.assertEqual(self.preview(key).json()["request_id"], first["request_id"])
+        self.assertEqual(self.preview(key, "changed").status_code, 409)
+        self.model.set_next_result(self.result())
+        second = self.preview(str(uuid4()), "另一笔").json()
+        self.assertEqual(second["draft"]["remarks"], "另一笔")
+        self.assertFalse(repo.rows(self.conn, "SELECT 1 FROM transactions WHERE household_id=%s", (self.hh,)))
+        self.conn.commit()
+        def confirm(d):
+            return self.client.post(f"/api/v1/ingestion-requests/{d['request_id']}/confirm",
+                                    json={"expected_version": d["row_version"]}).json()
+        saved = confirm(first)
+        self.assertEqual(saved["status"], "committed")
+        self.assertEqual(self.client.get(f"/api/v1/ingestion-requests/by-key/{key}").json()["transaction_id"],
+                         saved["transaction_id"])
+        duplicate = confirm(second)
+        self.assertEqual(duplicate["status"], "needs_confirmation")
+        self.assertIn("POSSIBLE_DUPLICATE", {w["code"] for w in duplicate["warnings"]})
+        self.assertEqual(len(repo.rows(self.conn, "SELECT 1 FROM transactions WHERE household_id=%s", (self.hh,))), 1)
+
+    def test_historical_upload_never_uses_today_and_stale_version_cannot_save(self):
+        self.actor = self.browser
+        self.model.set_next_result(self.result(occurred_on=None, date_evidence="current_payment"))
+        draft = self.preview(str(uuid4())).json()
+        self.assertIsNone(draft["draft"]["occurred_on"])
+        self.assertFalse(draft["confirmation_ready"])
+        base = f"/api/v1/ingestion-requests/{draft['request_id']}"
+        version = {"expected_version": draft["row_version"]}
+        self.assertEqual(self.client.post(base + "/confirm", json=version).json()["status"], "needs_confirmation")
+        fresh = self.client.get(base).json()
+        edited = self.edit(draft["request_id"], expected_version=fresh["row_version"], occurred_on="2025-12-25").json()
+        self.assertEqual(edited["draft"]["occurred_on"], "2025-12-25")
+        self.assertEqual(self.client.post(base + "/confirm", json=version).status_code, 409)
+
+    def test_preview_cancellation_prevents_late_upload(self):
+        self.actor = self.browser
+        key = str(uuid4())
+        base = f"/api/v1/ingestion-requests/by-key/{key}"
+        self.assertEqual(self.client.get(base).status_code, 404)
+        self.assertEqual(self.client.post(base + "/cancel").json()["status"], "rejected")
+        self.assertEqual(self.preview(key).json()["status"], "rejected")
+
     def test_clear_capture_preserves_wire_and_replays_without_ai(self):
         key = str(uuid4())
         response = self.capture(key)

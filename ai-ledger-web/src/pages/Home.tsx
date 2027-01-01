@@ -2,6 +2,7 @@ import { ExpenseLabel } from "../components/ExpenseLabel";
 import {
   ArrowUpRight,
   FileUp,
+  Images,
   Plus,
   Wallet,
   ArrowRight,
@@ -48,6 +49,10 @@ export function Home() {
             <Button onClick={() => navigate("/statement")}>
               <FileUp size={16} />
               导入账单
+            </Button>
+            <Button onClick={() => navigate("/capture")}>
+              <Images size={16} />
+              截图记账
             </Button>
             <Button kind="primary" onClick={() => navigate("/spending/new")}>
               <Plus size={16} />

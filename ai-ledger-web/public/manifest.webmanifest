@@ -1,0 +1,19 @@
+{
+  "id": "/",
+  "name": "VibeLedger 家庭账本",
+  "short_name": "截图记账",
+  "start_url": "/#/capture",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f8f9f4",
+  "theme_color": "#264f43",
+  "lang": "zh-CN",
+  "icons": [
+    { "src": "/icon-192.png", "type": "image/png", "sizes": "192x192" },
+    { "src": "/icon-512.png", "type": "image/png", "sizes": "512x512" }
+  ],
+  "shortcuts": [
+    { "name": "手动记账", "url": "/#/spending/new" },
+    { "name": "待处理", "url": "/#/review" }
+  ]
+}

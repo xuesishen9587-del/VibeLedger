@@ -5,54 +5,101 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { BellRing, CheckCircle2 } from "lucide-react";
+import { BellRing, CheckCircle2, CircleAlert } from "lucide-react";
 import { useApp } from "../lib/context";
+import {
+  accessText,
+  catalogText,
+  complete,
+  lastCheck,
+  rememberCheck,
+  scheduleText,
+  warning,
+  type ModelReport,
+} from "../lib/geminiMonitor";
 import { Button } from "./ui";
-
-export type ModelReport = {
-  model: string;
-  checked_at: string;
-  catalog: "available" | "missing" | "unverified" | "not_configured";
-  lifecycle: "no_date" | "scheduled" | "date_reached" | "review" | "unknown";
-  shutdown: string | null;
-  candidate: string | null;
-  basis: "official" | "same_tier" | "flash" | null;
-};
 
 const Status = createContext<{
   data?: ModelReport;
+  previous?: ReturnType<typeof lastCheck>;
   failed: boolean;
   loading: boolean;
   retry: () => void;
 } | null>(null);
 
-function warning(data: ModelReport) {
-  if (data.catalog === "not_configured")
-    return "尚未配置 Gemini，暂时只能手动记账。";
-  if (data.catalog === "missing")
-    return "当前密钥的可用模型列表中找不到该识别模型，请检查权限或更换模型。";
-  if (data.lifecycle === "scheduled")
-    return (
-      "Google 最早可能于 " + data.shutdown + " 停用该模型，请提前验证替代方案。"
-    );
-  if (data.lifecycle === "date_reached")
-    return "已到 Google 公布的最早停用日期，请尽快核对识别服务。";
-  if (data.lifecycle === "review")
-    return "Google 已更新该模型的服务说明，请核对是否需要迁移。";
-  if (data.catalog === "unverified" || data.lifecycle === "unknown")
-    return "暂时无法完整核实模型状态，稍后会重新检查。";
-  return "";
+function CheckRow({
+  label,
+  text,
+  ok,
+}: {
+  label: string;
+  text: string;
+  ok: boolean;
+}) {
+  const Icon = ok ? CheckCircle2 : CircleAlert;
+  return (
+    <div>
+      <dt>{label}</dt>
+      <dd className={ok ? "confirmed" : "attention"}>
+        <Icon aria-hidden size={16} />
+        {text}
+      </dd>
+    </div>
+  );
+}
+
+function formatTime(value: string, timezone: string) {
+  return new Date(value).toLocaleString("zh-CN", {
+    timeZone: timezone,
+    hour12: false,
+  });
+}
+
+function History() {
+  const { timezone } = useApp();
+  const status = useContext(Status);
+  const last = status?.previous;
+  if (!last) return null;
+  return (
+    <div className="gemini-history">
+      <strong>上次完整核实 · {formatTime(last.checked_at, timezone)}</strong>
+      <p>
+        {last.model} 当时
+        {last.catalog === "available" ? "在可用目录中" : "未确认可用"}，
+        {scheduleText(last)}。
+      </p>
+      <small>仅供参考，当前状态以上方检查为准。</small>
+    </div>
+  );
 }
 
 function Details({ data }: { data: ModelReport }) {
   const { timezone } = useApp();
-  const checked = new Date(data.checked_at).toLocaleString("zh-CN", {
-    timeZone: timezone,
-    hour12: false,
-  });
+  const access = accessText(data);
   return (
     <div className="gemini-details">
-      {data.shutdown && <p>公告最早停用日　{data.shutdown}</p>}
+      <dl className="gemini-checks">
+        <CheckRow
+          label="密钥访问"
+          text={access}
+          ok={
+            data.access === "verified" ||
+            data.catalog === "available" ||
+            data.catalog === "missing"
+          }
+        />
+        <CheckRow
+          label="模型能力"
+          text={catalogText(data)}
+          ok={data.catalog === "available"}
+        />
+        <CheckRow
+          label="停用公告"
+          text={scheduleText(data)}
+          ok={data.lifecycle === "no_date"}
+        />
+      </dl>
+      {!complete(data) && <History />}
       {data.candidate ? (
         <>
           <p>
@@ -68,11 +115,16 @@ function Details({ data }: { data: ModelReport }) {
           </p>
         </>
       ) : (
-        warning(data) && <p>暂未确认合适的替代型号。</p>
+        (data.catalog === "missing" ||
+          data.lifecycle === "scheduled" ||
+          data.lifecycle === "date_reached" ||
+          data.lifecycle === "review") && <p>暂未确认合适的替代型号。</p>
       )}
-      <p>仅检查官方公告和模型目录，不发送账本数据，不自动切换。</p>
       <small>
-        上次检查 {checked} ·{" "}
+        仅查询公告和目录，不测试实际识别，不发送账本数据，不自动切换。
+      </small>
+      <small>
+        上次检查 {formatTime(data.checked_at, timezone)} ·{" "}
         <a
           href="https://aistudio.google.com/docs/deprecations"
           target="_blank"
@@ -88,6 +140,7 @@ function Details({ data }: { data: ModelReport }) {
 export function GeminiMonitor({ children }: { children: ReactNode }) {
   const { api } = useApp();
   const [data, setData] = useState<ModelReport>();
+  const [previous, setPrevious] = useState(() => lastCheck(api.subject));
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [tick, setTick] = useState(0);
@@ -102,8 +155,17 @@ export function GeminiMonitor({ children }: { children: ReactNode }) {
       setLoading(true);
       try {
         const next = await api.request<ModelReport>("/gemini/status");
-        if (!next?.model || !next.checked_at) throw new Error();
+        if (
+          !next?.model ||
+          !Number.isFinite(Date.parse(next.checked_at)) ||
+          !next.catalog ||
+          !next.lifecycle
+        )
+          throw new Error();
         if (active) {
+          if (complete(next)) {
+            setPrevious(rememberCheck(api.subject, next));
+          }
           setFailed(false);
           setData(next);
         }
@@ -126,7 +188,13 @@ export function GeminiMonitor({ children }: { children: ReactNode }) {
   const issue = data && warning(data);
   return (
     <Status.Provider
-      value={{ data, failed, loading, retry: () => setTick((t) => t + 1) }}
+      value={{
+        data,
+        previous: data && previous?.model !== data.model ? undefined : previous,
+        failed,
+        loading,
+        retry: () => setTick((t) => t + 1),
+      }}
     >
       {issue && data && (
         <aside
@@ -159,27 +227,24 @@ export function GeminiSettings() {
       {!data && loading && <p>正在检查模型状态…</p>}
       {data && (
         <>
-          <p>
-            <strong>{data.model}</strong>
-          </p>
-          <p>
-            {warning(data) || (
-              <>
-                <CheckCircle2 size={16} aria-hidden /> 模型在可用目录中，Google
-                暂未公布停用日期。
-              </>
-            )}
-          </p>
+          <strong className="gemini-model">{data.model}</strong>
+          {failed && <p role="status">本次刷新失败，以下为上次检查结果。</p>}
           <Details data={data} />
         </>
       )}
-      {failed && (
-        <p>模型状态刷新失败，请稍后重试。{data && "当前显示上次结果。"}</p>
+      {failed && !data && (
+        <>
+          <p role="status">模型状态刷新失败，请稍后重试。</p>
+          <History />
+        </>
       )}
       <Button disabled={loading} onClick={retry}>
         刷新状态
       </Button>
-      <small>正常时服务端每 6 小时更新一次，核对失败后 10 分钟可再查。</small>
+      <small>
+        正常结果保留 6 小时，未核实的结果保留 10
+        分钟。刷新会读取服务端已有结果。
+      </small>
     </section>
   );
 }

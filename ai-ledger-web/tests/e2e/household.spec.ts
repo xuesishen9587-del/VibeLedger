@@ -909,8 +909,44 @@ test("mobile model alerts explain recommendations without switching models", asy
   await page.getByRole("button", { name: "提醒与登录" }).click();
   const panel = page.getByLabel("识别模型监测");
   await expect(panel).toContainText("Google 推荐的替代型号");
+  await panel.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
   await panel.screenshot({ path: test.info().outputPath("gemini-model-settings-mobile.png") });
   await panel.getByRole("button", { name: "刷新状态" }).click();
+  expect(fixture.writes).toEqual([]);
+});
+
+test("mobile model monitor separates live checks from the last verified result across reloads", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  const fixture = await setup(page);
+  let outage = false;
+  await page.route("**/api/v1/gemini/status", r => r.fulfill({ json: {
+    model: "gemini-3.5-flash-lite", access: "verified", catalog: "available",
+    checked_at: outage ? "2026-12-21T10:00:00Z" : "2026-12-20T10:00:00Z",
+    lifecycle: outage ? "unknown" : "no_date", schedule_issue: outage ? "timeout" : null,
+  }}));
+  await login(page);
+  await page.goto("/#/settings");
+  const panel = page.getByLabel("识别模型监测");
+  const tab = page.getByRole("button", { name: "提醒与登录" });
+  await tab.click();
+  await expect(panel).toContainText("暂未公布停用日期");
+  await expect(panel).toContainText("可访问模型目录");
+  await expect(panel).toContainText("目录显示支持内容生成");
+  await panel.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  await panel.screenshot({ path: test.info().outputPath("monitor-healthy.png") });
+  outage = true;
+  await page.reload();
+  await tab.click();
+  await expect(panel).toContainText("连接超时");
+  await expect(panel).toContainText("上次完整核实");
+  await expect(panel).not.toContainText("替代型号");
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  await panel.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  await panel.screenshot({ path: test.info().outputPath("monitor-timeout.png") });
+  outage = false;
+  await panel.getByRole("button", { name: "刷新状态" }).click();
+  await expect(panel).not.toContainText("上次完整核实");
+  await expect(page.getByLabel("识别模型提醒")).toHaveCount(0);
   expect(fixture.writes).toEqual([]);
 });
 

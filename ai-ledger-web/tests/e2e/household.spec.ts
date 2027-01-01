@@ -707,6 +707,32 @@ test("mobile model alerts explain recommendations without switching models", asy
   expect(fixture.writes).toEqual([]);
 });
 
+test("mobile learning summary shows overlapping corrections and recovers read-only", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const fixture = await setup(page);
+  let reads = 0;
+  await page.route("**/api/v1/expenses/learning", async r => {
+    expect(r.request().method()).toBe("GET");
+    if (++reads === 1) return r.fulfill({ status: 503, json: {} });
+    return r.fulfill({ json: { since: "2026-11-01", corrected: 16, account: 10, category: 9 } });
+  });
+  await login(page);
+  await page.goto("/#/settings");
+  await page.getByRole("button", { name: "提醒与登录" }).click();
+  const panel = page.getByLabel("从纠正中学习");
+  await panel.getByRole("button", { name: "重新查询" }).click();
+  await expect(panel.getByText("16 笔")).toBeVisible();
+  await expect(panel.getByText("10 笔")).toBeVisible();
+  await expect(panel.getByText("9 笔")).toBeVisible();
+  await panel.getByText("怎样让下次识别更准？").click();
+  await expect(panel).toContainText("同一上传者");
+  await expect(panel).toContainText("作废后不再参考");
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await panel.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  await panel.screenshot({ path: test.info().outputPath("expense-learning-mobile.png") });
+  expect(fixture.writes).toEqual([]);
+});
+
 test("a conflicting expense waits for review and can be confirmed with an unknown account", async ({ page }) => {
   await setup(page);
   const calls: string[] = [];

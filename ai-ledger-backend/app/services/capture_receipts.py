@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from uuid import uuid4
 from app.db import get_connection
 from app.domain.spending import fail
+from app.domain.expense_learning import public_draft
 from app.repositories import spending as repo, simplified_schema as schema
 from app.services import expense_review
 
@@ -73,7 +74,7 @@ def response(row, recovery=False):
         return {"status": "processing", "request_id": str(row["id"]), "row_version": row["row_version"],
                 "display_summary": ("识别正在处理中，请保留本次请求，稍后运行以恢复。" if expense else "Capture is processing. Keep this request key."),
                 **({"confirmation_ready": False, "next_action": "recover", "supplement_prompt": ""} if expense else {})}, 202
-    draft = row["draft_payload"]
+    draft = public_draft(row["draft_payload"]) if expense else row["draft_payload"]
     return {"status": "needs_confirmation", "request_id": str(row["id"]), "row_version": row["row_version"],
             "draft": draft, "warnings": draft.get("warnings", []),
             **(expense_review.presentation(draft) if expense else {"display_summary": "Please review the expense before saving."})}, 200

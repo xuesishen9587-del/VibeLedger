@@ -18,7 +18,7 @@ const messages: Record<string, string> = {
   STATEMENT_DATE_OUTSIDE_PERIOD: "交易日期不在账单期间内，请核对。",
   POSSIBLE_DUPLICATE: "可能已经记过，请核对已有记录。",
   CAPTURE_CONFLICT_ACCOUNT: "支付账户信息有冲突，请核对实际扣款账户。",
-  CAPTURE_CONFLICT_CATEGORY: "备注里有多个分类，请核对这笔消费的用途。",
+  CAPTURE_CONFLICT_CATEGORY: "备注或以往纠正中有多个分类，请核对这笔消费的用途。",
   CAPTURE_CONFLICT_AMOUNT: "备注和截图金额不一致，请核对实际付款金额。",
   CAPTURE_CONFLICT_CURRENCY: "备注和截图币种不一致，请核对原币。",
   CAPTURE_CONFLICT_DATE: "备注和截图日期不一致，请核对消费日期。",

@@ -1133,6 +1133,35 @@
         "title": "ImagePayload",
         "type": "object"
       },
+      "LearningSummary": {
+        "properties": {
+          "account": {
+            "title": "Account",
+            "type": "integer"
+          },
+          "category": {
+            "title": "Category",
+            "type": "integer"
+          },
+          "corrected": {
+            "title": "Corrected",
+            "type": "integer"
+          },
+          "since": {
+            "format": "date",
+            "title": "Since",
+            "type": "string"
+          }
+        },
+        "required": [
+          "since",
+          "corrected",
+          "account",
+          "category"
+        ],
+        "title": "LearningSummary",
+        "type": "object"
+      },
       "ModelReport": {
         "properties": {
           "basis": {
@@ -4573,6 +4602,55 @@
           }
         },
         "summary": "Create Expense",
+        "tags": [
+          "Expense capture"
+        ]
+      }
+    },
+    "/api/v1/expenses/learning": {
+      "get": {
+        "operationId": "learning_summary_api_v1_expenses_learning_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LearningSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Learning Summary",
         "tags": [
           "Expense capture"
         ]

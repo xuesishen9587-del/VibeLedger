@@ -1,8 +1,11 @@
 """Simplified expense capture: short durable reservations, external extraction, atomic finalize."""
 import hashlib
 import json
+import logging
 import math
 import time
+from copy import deepcopy
+import psycopg2
 from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 from fastapi import HTTPException
@@ -12,6 +15,8 @@ from app.domain.transactions import GeminiDependencyError
 from app.domain.capture_images import decode_image
 from app.domain.capture_edits import ReviseRequestPayload
 from app.domain import expense_matching as hints
+from app.domain import expense_learning as learning
+from app.repositories import expense_learning as history
 from app.domain.expense_content import content_fields, extracted_content
 from pydantic import ValidationError
 from app.domain.spending import fail, money, business_date, money_text
@@ -244,6 +249,10 @@ def validate_draft(conn, actor, draft, request_row, *, confirming=False):
     draft["from_account"] = {"id": str(account["id"]), "name": account["name"]} if account else None
     draft["category"] = {"id": str(category["id"]), "name": category["name"]}
     draft["category_uncertain"] = uncertain
+    if not account:
+        draft.get("learned", {}).pop("account", None)
+    if uncertain:
+        draft.get("learned", {}).pop("category", None)
     if draft.get("payment_mode") not in ("one_off", "installment"):
         warning("PAYMENT_MODE_REQUIRED", "Choose one-off or installment spending.")
     if draft.get("payment_mode") == "installment" and draft.get("action") not in ("record_full_purchase", "use_schedule_period"):
@@ -299,13 +308,15 @@ def pending_response(conn, actor, row, *, recovery=False):
 def finalize(conn, actor, row, proposed, confirming=False):
     draft, fields, blocked = validate_draft(conn, actor, proposed, row, confirming=confirming)
     if blocked:
+        draft.setdefault("_before_review", learning.selected(draft))
         return receipts.response(receipts.draft(conn, actor, row, draft))
     if draft.get("action") == "use_schedule_period":
         from app.services.spending_schedules import bind_capture_period
         transaction = bind_capture_period(conn, actor, row["id"], draft, fields)
     else:
         transaction = spending.create_record(conn, actor, row["id"], fields, source="shortcut",
-            date_source=draft["date_source"], category_uncertain=draft["category_uncertain"])
+            date_source=draft["date_source"], category_uncertain=draft["category_uncertain"],
+            capture_feedback=learning.feedback(draft))
     saved = spending.serialize(transaction)
     # A selected schedule period can already exist. Summarize the actual record,
     # including its references/remarks, rather than the attempted draft values.
@@ -353,6 +364,26 @@ def _retry_guard(factory, actor, original):
             return (current["status"] == original["status"]
                     and current["row_version"] == original["row_version"])
     return allowed
+
+
+def _learned_proposal(conn, actor, proposed, accounts, categories, digest, evidence):
+    # Optional history lookup only. Keep authorization, validation and all writes
+    # outside this recovery boundary. A failed query must not poison the transaction.
+    with conn.cursor() as cur:
+        cur.execute("SAVEPOINT expense_feedback")
+        try:
+            candidate = deepcopy(proposed)
+            payment = learning.payment_key(actor.household_id, evidence)
+            if payment:
+                candidate["_payment_key"] = payment
+            learning.apply(candidate, history.corrections(conn, actor.household_id),
+                           accounts, categories, actor.user_id, digest, evidence)
+        except (psycopg2.Error, KeyError, ValueError, TypeError, AttributeError) as exc:
+            cur.execute("ROLLBACK TO SAVEPOINT expense_feedback")
+            logging.getLogger("app.expense_learning").warning("history_unavailable type=%s", type(exc).__name__)
+            candidate = proposed
+        cur.execute("RELEASE SAVEPOINT expense_feedback")
+    return candidate
 
 
 def process(factory, actor, payload, model, fx_provider=None):
@@ -404,6 +435,8 @@ def process(factory, actor, payload, model, fx_provider=None):
         receipts.authorize(conn, actor)
         if proposed["intent"] in ("transfer", "repayment", "failed", "refund") and confidence(proposed, "intent"):
             return receipts.response(receipts.rejected(conn, actor, current, "这张截图不是可直接记账的消费，请到网页处理退款或其他记录。"))
+        if proposed["intent"] == "expense":
+            proposed = _learned_proposal(conn, actor, proposed, accounts, categories, digest, result.account_evidence)
         return finalize(conn, actor, current, proposed)
 
 
@@ -446,7 +479,7 @@ def revise(factory, actor, identity, changes, model=None):
             fail("INVALID_REQUEST", "Use structured edits or a correction note, not both.")
         try:
             with request_context(row["id"], retry_guard=_retry_guard(factory, actor, row)):
-                result = model.revise_expense_draft(row["draft_payload"], note, accounts, categories)
+                result = model.revise_expense_draft(learning.model_draft(row["draft_payload"]), note, accounts, categories)
             patch = result.model_dump(mode="json", exclude_none=True, exclude={"raw_response"})
         except InferenceStopped:
             fail("DRAFT_CHANGED", "The draft changed. Reload it.", 409)
@@ -490,6 +523,7 @@ def revise(factory, actor, identity, changes, model=None):
         schema.acquire_household_finance_lock(conn, actor.household_id)
         receipts.authorize(conn, actor)
         draft = dict(current["draft_payload"])
+        draft.setdefault("_before_review", learning.selected(draft))
         user_fields = set(draft.get("user_fields", []))
         conflicts = set(draft.get("capture_conflicts", [])) | revised_conflicts
         for key, value in patch.items():
@@ -506,6 +540,8 @@ def revise(factory, actor, identity, changes, model=None):
                 draft[key] = value
                 field = {"original_amount": "amount", "original_currency": "currency", "occurred_on": "date"}.get(key, key)
             user_fields.add(field)
+            draft.get("learned", {}).pop(field, None)
+            draft.get("learning_hints", {}).pop(field, None)
             conflicts.discard(field)
             if key == "occurred_on":
                 draft["date_source"] = "manual"

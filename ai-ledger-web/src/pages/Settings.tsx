@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { GeminiSettings } from "../components/GeminiMonitor";
+import { ExpenseLearning } from "../components/ExpenseLearning";
 import {
   Plus,
   Smartphone,
@@ -647,6 +648,8 @@ export function SettingsPage({ onLogout }: { onLogout: () => Promise<void> }) {
                   </Field>
                 </ActionForm>
               )}
+              <hr />
+              <ExpenseLearning />
               <hr />
               <GeminiSettings />
               <hr />

@@ -1,16 +1,33 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal, Optional
 from uuid import UUID
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ConfigDict, field_validator
-from app.api.deps import get_db_connection, require_device_auth
+from app.api.deps import get_db_connection, require_device_auth, require_browser_auth
+from app.repositories import expense_learning
 from app.api.routes.transactions import get_fx_provider
 from app.domain.capture_images import MAX_ENCODED
 from app.services import expense_capture, capture_receipts
 from app.services.gemini_service import GeminiService
 
 router = APIRouter(prefix="/api/v1/expenses", tags=["Expense capture"])
+
+
+class LearningSummary(BaseModel):
+    since: date
+    corrected: int
+    account: int
+    category: int
+
+
+@router.get("/learning", response_model=LearningSummary)
+def learning_summary(response: Response, actor=Depends(require_browser_auth), conn=Depends(get_db_connection)):
+    response.headers["Cache-Control"] = "private, no-store"
+    examples = expense_learning.corrections(conn, actor.household_id)
+    return LearningSummary(since=expense_learning.SINCE, corrected=len(examples),
+                           account=sum(bool(row["account_id"]) for row in examples),
+                           category=sum(bool(row["category_id"]) for row in examples))
 
 def get_capture_model():
     return GeminiService()

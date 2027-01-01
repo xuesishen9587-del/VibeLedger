@@ -2417,3 +2417,27 @@ dialog::backdrop {
   color: var(--muted);
   margin-top: 8px;
 }
+.expense-learning {
+  overflow-wrap: anywhere;
+}
+.learning-counts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 12px 0;
+  padding: 14px 4px;
+  border-radius: 12px;
+  background: var(--canvas);
+  text-align: center;
+}
+.learning-counts div + div { border-left: 1px solid var(--line); }
+.learning-counts dt { font-size: 13px; color: var(--muted); }
+.learning-counts dd {
+  margin: 3px 0 0;
+  color: var(--green);
+  font-size: clamp(15px, 4.5vw, 20px);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.expense-learning details { margin-top: 14px; }
+.expense-learning summary { cursor: pointer; font-weight: 600; }

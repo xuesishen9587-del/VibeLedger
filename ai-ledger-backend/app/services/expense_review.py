@@ -30,6 +30,15 @@ def summary(draft, *, saved=False):
         f"日期：{text(draft.get('occurred_on'))}", payment]
     if draft.get("remarks"):
         lines.append(f"备注：{text(draft['remarks'])}")
+    learned = draft.get("learned", {})
+    labels = [f"{label}（{learned[field]}笔）" for field, label in
+              (("account", "支付账户"), ("category", "分类")) if learned.get(field)]
+    if labels:
+        lines.append("参考以往纠正：" + "、".join(labels))
+    for field, label in (("account", "支付账户"), ("category", "分类")):
+        hint = draft.get("learning_hints", {}).get(field)
+        if hint:
+            lines.append(f"以往{hint['count']}笔相似消费的{label}为 {text(hint['name'])}，仅供参考。")
     codes = {w["code"] for w in draft.get("warnings", [])}
     conflicts = [label for code, label in CONFLICT_LABELS.items() if code in codes]
     if conflicts and not saved:

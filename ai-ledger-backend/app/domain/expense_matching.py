@@ -49,6 +49,11 @@ def suffixes(text):
     return set(_SUFFIX.findall(text))
 
 
+def compatible_type(account, label):
+    return all(account.get("account_type") == kind for kind, pattern in _TYPES.items()
+               if re.search(pattern, normalize(label)))
+
+
 def account_suffixes(account):
     numbers = set()
     for raw in [account["name"], *account.get("aliases", [])]:

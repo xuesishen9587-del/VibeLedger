@@ -22,12 +22,15 @@ def serialize(row):
     return result
 
 
-def record_audit(conn, actor, receipt_id, row, action, before=None, reason=None):
+def record_audit(conn, actor, receipt_id, row, action, before=None, reason=None, *, capture_feedback=None):
     kind, user, device = get_audit_actor_info(actor)
+    after = serialize(row)
+    if capture_feedback:
+        after["capture_feedback"] = capture_feedback
     audit.insert_audit_event(conn, household_id=actor.household_id, actor_type=kind,
         entity_type="transaction", entity_id=row["id"], action=action,
         actor_user_id=user, actor_device_id=device, source_request_id=receipt_id,
-        before_data=serialize(before) if before else None, after_data=serialize(row), reason=reason)
+        before_data=serialize(before) if before else None, after_data=after, reason=reason)
 
 
 def require_record(conn, household_id, transaction_id, expected_version=None):
@@ -106,7 +109,7 @@ def conversion(conn, household, values):
     return dict(zip(FX_FIELDS, (amount, target, rate, quote["rate_as_of"], quote["source"], datetime.now(timezone.utc))))
 
 
-def create_record(conn, actor, receipt_id, data, *, source="dashboard_manual", date_source="manual", item_key="single", category_uncertain=False, occurrence_id=None):
+def create_record(conn, actor, receipt_id, data, *, source="dashboard_manual", date_source="manual", item_key="single", category_uncertain=False, occurrence_id=None, capture_feedback=None):
     values = {key: data.get(key) for key in ("transaction_type", "occurred_on", "original_amount",
         "original_currency", "category_id", "account_id", "merchant", "remarks", "refund_of_transaction_id")}
     values.update(content_fields(data.get("expense_content"), data.get("expense_content_source") or "manual"))
@@ -122,7 +125,7 @@ def create_record(conn, actor, receipt_id, data, *, source="dashboard_manual", d
     household = validate_record(conn, actor.household_id, values)
     values.update(conversion(conn, household, values))
     row = repo.insert(conn, values)
-    record_audit(conn, actor, receipt_id, row, "create")
+    record_audit(conn, actor, receipt_id, row, "create", capture_feedback=capture_feedback)
     return row
 
 

@@ -285,6 +285,9 @@ AVAILABLE EXPENSE CATEGORIES:
 
 EXTRACTION RULES:
 1. occurred_on: Extract the actual business transaction date (YYYY-MM-DD). If unclear or not visible, use null.
+   Keep screenshot evidence separate from the note. For date, amount, currency, payment account,
+   installment and transaction status report what is on the screenshot, even if the note disagrees.
+   The server separately checks the note. Never copy a note's card number into screenshot evidence.
 2. merchant: The store, vendor, platform, or payee name. Keep it separate from expense_content.
    expense_content: A concise description (up to 160 characters) of what was purchased, only from
    visible product names, order items, service items, or an explicit purpose supplied by the user.
@@ -301,6 +304,10 @@ EXTRACTION RULES:
 4. original_currency: 3-letter currency code (e.g. CNY, USD, JPY, EUR). If currency is not explicitly clear, set to null. DO NOT default to CNY.
 5. account_evidence: Extract payment evidence; the server selects the account and resolves ownership.
    visible_label: Copy the payment-method/account text actually visible in the screenshot, such as 零钱.
+   Read 支付方式/扣款方式/付款账户/Payment Method. Keep the full bank, DEBIT/CREDIT, wallet and
+   masked last four digits including leading zeros together. Never output a full card number.
+   The payment instrument may be 花呗 inside Alipay or a bank card inside WeChat. Neither a merchant
+   nor a promotional offer identifies that instrument. Ignore order numbers and beneficiary cards.
    NEVER replace a generic visible label with a configured account name. Account lists are context, not screenshot evidence.
    label_confidence: Confidence in reading that label, NOT confidence in identifying its owner.
    A clear 零钱 label remains high confidence even when several configured accounts share that alias.
@@ -308,14 +315,20 @@ EXTRACTION RULES:
    distinctive_kind/text: Only when the screenshot ALSO shows a distinguishing account name, card suffix or holder name,
    set kind to account_name/card_suffix/holder_name and copy that distinguishing text exactly.
    matched_account_name: A configured canonical name ONLY if that distinctive text uniquely identifies it.
-   distinctive_confidence: Confidence that the visible distinctive text uniquely identifies that account.
+   distinctive_confidence: Confidence in the distinctive name or holder match, or in reading the card suffix.
    A generic payment label such as 零钱 is NEVER distinctive account-name or holder evidence.
    If there is no distinctive evidence, set all four distinctive fields to null, even if an account seems likely.
    If distinguishing text is present but cannot be mapped reliably, retain its kind/text and leave matched_account_name null.
+   For card_suffix, distinctive_confidence measures legibility of the last four digits, independent
+   of whether a matching account is configured. Always keep leading zeros.
    Explicit screenshot evidence for another member's account takes priority over uploader ownership.
    Owner names are reference data, never evidence unless actually visible. The server does not expose uploader identity here.
    If no payment evidence is readable, return account_evidence=null; do not invent evidence from identity or category.
 6. category: The best matching expense category name from the available categories.
+   A note can specify several fields at once. Respect explicit category labels in it. A trip note covers
+   transportation and meals during travel. Use the active travel category for travel insurance,
+   Parents for appliances bought for parents, Home & Utilities for household cleaning and clothes racks,
+   Grocery for a fresh grocery order. Do not treat payment account hints as purchased items.
 7. payment_mode: Set to "installment" if the receipt explicitly shows a credit card installment purchase (e.g. 分期, split into N periods/months); otherwise "one_off". If unclear, use null.
 8. If payment_mode is "installment":
    - total_amount: Total principal amount to be amortized, as a decimal string.
@@ -412,6 +425,8 @@ STRICT REVISION RULES:
 7. original_amount: Decimal string representing the transaction amount if explicitly mentioned or updated.
 8. original_currency: 3-letter currency code (e.g. CNY, USD, JPY, EUR, HKD, SGD) if explicitly mentioned or updated.
 9. from_account: Paying account name if explicitly mentioned or updated. Match closely with available household accounts or aliases.
+   Account, purpose and category may appear in a single sentence. Preserve card suffix leading zeros.
+   Never infer the funding account from the merchant, geographic location or account order.
 10. category: Expense category name if explicitly mentioned or updated. Match closely with available categories.
 11. payment_mode: "one_off" or "installment" if explicitly stated or clearly implied by installment terms. Otherwise null.
 12. total_periods: Integer (1 to 1200) indicating installment months/periods if explicitly mentioned. Otherwise null.

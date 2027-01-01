@@ -126,6 +126,67 @@ class TestS2CaptureDb(BaseDbTestCase):
         self.assertIn("备注：购买手机", saved["display_summary"])
         self.assertEqual(self.model.call_count, 1)
 
+    def _create_matching_refs(self):
+        bank = schema.create_account(self.conn, self.hh, "ABC-Credit-A", "credit", "credit", "CNY",
+                                     opened_on=date(2026, 1, 1))
+        schema.create_alias(self.conn, self.hh, bank["id"], "农行尾号 1234")
+        wallet = schema.create_account(self.conn, self.hh, "Huabei-A", "credit", "credit", "CNY",
+                                       opened_on=date(2026, 1, 1))
+        schema.create_alias(self.conn, self.hh, wallet["id"], "花呗")
+        trips = schema.create_category(self.conn, self.hh, "Trips & Occasions", "expense")
+        self.conn.commit()
+        return bank, wallet, trips
+
+    def test_payment_note_and_trip_are_saved_and_replay_does_not_rematch(self):
+        bank, _, trips = self._create_matching_refs()
+        self.model.set_next_result(self.result(account_evidence={"visible_label": "农业银行（1234）",
+            "label_confidence": .99, "distinctive_kind": "card_suffix", "distinctive_text": "1234",
+            "distinctive_confidence": .99}))
+        key, note = str(uuid4()), "abc credit A，trip，打车去机场"
+        saved = self.capture(key, note=note).json()
+        self.assertEqual(saved["status"], "committed")
+        row = repo.get(self.conn, self.hh, saved["transaction_id"])
+        self.assertEqual((row["account_id"], row["category_id"], row["remarks"]), (bank["id"], trips["id"], note))
+        self.assertFalse(row["category_uncertain"])
+        self.conn.commit()
+        self.assertEqual(self.capture(key, note=note).json(), saved)
+        self.assertEqual(self.model.call_count, 1)
+
+    def test_conflicting_payment_pauses_until_confirmed_and_note_can_fix_multiple_fields(self):
+        bank, _, trips = self._create_matching_refs()
+        self.model.set_next_result(self.result(account_evidence={"visible_label": "农业银行（1234）",
+                                                                 "label_confidence": .99}))
+        key = str(uuid4())
+        pending = self.capture(key, note="花呗付款").json()
+        self.assertEqual(pending["status"], "needs_confirmation")
+        self.assertIn("冲突", pending["display_summary"])
+        self.assertIn("支付账户", pending["supplement_prompt"])
+        self.assertTrue(pending["confirmation_ready"])
+        self.assertEqual(self.client.get("/api/v1/ingestion-requests/by-key/" + key).json()["warnings"],
+                         pending["warnings"])
+        self.assertEqual(repo.rows(self.conn, "SELECT count(*) n FROM transactions")[0]["n"], 0)
+        self.conn.commit()
+        path = "/api/v1/ingestion-requests/" + pending["request_id"]
+        self.model.set_next_revision_result(ExpenseRevisionResult(category="Other", from_account="Huabei-A"))
+        updated = self.client.post(path + "/revise", json={"expected_version": pending["row_version"],
+            "correction_note": "用 abc credit A 支付，分类 trip"}).json()
+        self.assertEqual(updated["warnings"], [])
+        self.assertEqual(updated["draft"]["remarks"], "花呗付款")
+        self.assertEqual(updated["draft"]["from_account"]["id"], str(bank["id"]))
+        self.assertEqual(updated["draft"]["category"]["id"], str(trips["id"]))
+        saved = self.client.post(path + "/confirm", json={"expected_version": updated["row_version"]}).json()
+        self.assertEqual(saved["status"], "committed")
+        self.assertEqual(repo.rows(self.conn, "SELECT count(*) n FROM transactions")[0]["n"], 1)
+
+    def test_conflicting_amount_survives_unrelated_edits_and_does_not_silently_save(self):
+        draft = self.capture(note="实付99元").json()
+        self.assertEqual(draft["status"], "needs_confirmation")
+        self.assertIn("CAPTURE_CONFLICT_AMOUNT", {w["code"] for w in draft["warnings"]})
+        updated = self.edit(draft["request_id"], expected_version=draft["row_version"], merchant="Cafe").json()
+        self.assertIn("CAPTURE_CONFLICT_AMOUNT", {w["code"] for w in updated["warnings"]})
+        self.assertEqual(updated["draft"]["original_amount"], "28.50")
+        self.assertEqual(repo.rows(self.conn, "SELECT count(*) n FROM transactions")[0]["n"], 0)
+
     def test_shortcut_supplement_refreshes_summary_then_requires_explicit_confirm(self):
         self.model.set_next_result(self.result(original_amount=None, occurred_on=None, payment_mode=None))
         draft = self.capture(note="用户备注").json()

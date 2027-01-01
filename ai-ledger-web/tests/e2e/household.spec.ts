@@ -707,6 +707,42 @@ test("mobile model alerts explain recommendations without switching models", asy
   expect(fixture.writes).toEqual([]);
 });
 
+test("a conflicting expense waits for review and can be confirmed with an unknown account", async ({ page }) => {
+  await setup(page);
+  const calls: string[] = [];
+  const draft = {
+    request_id: "conflict", status: "needs_confirmation", row_version: 1,
+    warnings: [{ code: "CAPTURE_CONFLICT_AMOUNT" }, { code: "MISSING_ACCOUNT" }],
+    draft: {
+      occurred_on: "2026-01-02", merchant: "Test store", original_amount: "28.50",
+      original_currency: "CNY", payment_mode: "one_off", intent: "expense", remarks: "实付30元",
+    },
+  };
+  await page.route("**/api/v1/ingestion-requests/conflict**", async (r) => {
+    if (r.request().method() === "GET") return r.fulfill({ json: draft });
+    const body = r.request().postDataJSON();
+    if (r.request().method() === "PATCH") {
+      calls.push("edit");
+      expect(body.original_amount).toBe("30");
+      expect(body.from_account_id).toBeNull();
+      return r.fulfill({ json: { ...draft, row_version: 2, warnings: [{ code: "MISSING_ACCOUNT" }] } });
+    }
+    calls.push("confirm");
+    expect(body.expected_version).toBe(2);
+    await r.fulfill({ json: { status: "committed" } });
+  });
+  await login(page);
+  await page.goto("/#/review/conflict");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("备注和截图金额不一致");
+  await expect(dialog).toContainText("支付账户未识别");
+  expect(calls).toEqual([]);
+  await dialog.getByLabel("金额", { exact: true }).fill("30");
+  await dialog.getByRole("button", { name: "确认并保存消费" }).click();
+  await expect(dialog).toBeHidden();
+  expect(calls).toEqual(["edit", "confirm"]);
+});
+
 test("account ownership uses household names, persists, and can be explicitly cleared", async ({
   page,
 }) => {

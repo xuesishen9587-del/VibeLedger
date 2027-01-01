@@ -3,6 +3,7 @@ import json
 import os
 from app.domain.balance_capture import BalanceExtraction
 from app.domain.transactions import GeminiDependencyError
+from app.services.gemini_transport import configured_model
 
 
 _BALANCE_TRANSPORT_SCHEMA = {
@@ -136,7 +137,7 @@ Use as_of only when visible; current_screen only for a clearly current overview.
 Field confidences must reflect amount, currency, identity, scope and time evidence.
 """
             with genai.Client(api_key=os.environ.get("GEMINI_API_KEY"), http_options=types.HttpOptions(timeout=40000,retry_options=types.HttpRetryOptions(attempts=1))) as client:
-                response=client.models.generate_content(model=os.environ.get("GEMINI_MODEL","gemini-3.5-flash-lite"),
+                response=client.models.generate_content(model=configured_model(),
                     contents=[types.Part.from_bytes(data=image,mime_type=mime),
                               json.dumps({"accounts":context,"captured_at":str(captured_at),"note":note},default=str)],
                     config=types.GenerateContentConfig(system_instruction=instruction,response_mime_type="application/json",

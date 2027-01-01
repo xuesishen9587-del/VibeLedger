@@ -200,7 +200,14 @@ async function setup(
     const body = method === "GET" ? null : r.request().postDataJSON();
     if (method !== "GET") writes.push({ path, body });
     let data: unknown = { items: [], next_cursor: null };
-    if (path === "/household-members")
+    if (path === "/gemini/status")
+      data = {
+        model: "gemini-3.5-flash-lite",
+        checked_at: "2026-12-19T10:00:00Z",
+        catalog: "available",
+        lifecycle: "no_date",
+      };
+    else if (path === "/household-members")
       data = {
         items: [
           { user_id: "member-one", display_name: "小林", status: "active" },
@@ -675,6 +682,31 @@ async function login(page: Page) {
   await page.getByRole("button", { name: "登录" }).click();
   await expect(page.getByRole("heading", { name: "总览" })).toBeVisible();
 }
+test("mobile model alerts explain recommendations without switching models", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const fixture = await setup(page);
+  await page.route("**/api/v1/gemini/status", r => r.fulfill({ json: {
+    model: "gemini-3.1-flash-lite", checked_at: "2026-12-19T10:00:00Z",
+    catalog: "available", lifecycle: "scheduled", shutdown: "2027-05-07",
+    candidate: "gemini-3.5-flash-lite", basis: "official",
+  }}));
+  await login(page);
+  const alert = page.getByLabel("识别模型提醒");
+  await expect(alert).toContainText("2027-05-07");
+  await alert.getByText("查看详情与建议").click();
+  await expect(alert.getByText("gemini-3.5-flash-lite")).toBeVisible();
+  await expect(alert).toContainText("不自动切换");
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await alert.screenshot({ path: test.info().outputPath("gemini-model-alert-mobile.png") });
+  await page.goto("/#/settings");
+  await page.getByRole("button", { name: "提醒与登录" }).click();
+  const panel = page.getByLabel("识别模型监测");
+  await expect(panel).toContainText("Google 推荐的替代型号");
+  await panel.screenshot({ path: test.info().outputPath("gemini-model-settings-mobile.png") });
+  await panel.getByRole("button", { name: "刷新状态" }).click();
+  expect(fixture.writes).toEqual([]);
+});
+
 test("account ownership uses household names, persists, and can be explicitly cleared", async ({
   page,
 }) => {

@@ -1133,6 +1133,87 @@
         "title": "ImagePayload",
         "type": "object"
       },
+      "ModelReport": {
+        "properties": {
+          "basis": {
+            "anyOf": [
+              {
+                "enum": [
+                  "official",
+                  "same_tier",
+                  "flash"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Basis"
+          },
+          "candidate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate"
+          },
+          "catalog": {
+            "enum": [
+              "available",
+              "missing",
+              "unverified",
+              "not_configured"
+            ],
+            "title": "Catalog",
+            "type": "string"
+          },
+          "checked_at": {
+            "format": "date-time",
+            "title": "Checked At",
+            "type": "string"
+          },
+          "lifecycle": {
+            "enum": [
+              "no_date",
+              "scheduled",
+              "date_reached",
+              "review",
+              "unknown"
+            ],
+            "title": "Lifecycle",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "shutdown": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shutdown"
+          }
+        },
+        "required": [
+          "model",
+          "checked_at",
+          "catalog",
+          "lifecycle"
+        ],
+        "title": "ModelReport",
+        "type": "object"
+      },
       "Observation": {
         "additionalProperties": false,
         "properties": {
@@ -4494,6 +4575,55 @@
         "summary": "Create Expense",
         "tags": [
           "Expense capture"
+        ]
+      }
+    },
+    "/api/v1/gemini/status": {
+      "get": {
+        "operationId": "model_status_api_v1_gemini_status_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Model Status",
+        "tags": [
+          "Model status"
         ]
       }
     },

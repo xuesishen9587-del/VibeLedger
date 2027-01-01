@@ -8,6 +8,7 @@ from pathlib import Path
 import pypdf
 from app.domain.statement_import import StatementDocumentExtraction
 from app.domain.spending import fail
+from app.services.gemini_transport import configured_model
 
 MAX_BYTES=20*1024*1024
 PARSER_VERSION="simplified-statement-v3-content"
@@ -300,7 +301,7 @@ account scope. A credit monthly bill is not total debt. Never infer capital flow
         context={"account":{k:account.get(k) for k in ("id","name","currency","account_type","balance_scope","aliases")},
                  "categories":[{k:c.get(k) for k in ("name","description")} for c in categories]}
         with genai.Client(api_key=os.environ.get("GEMINI_API_KEY"),http_options=types.HttpOptions(timeout=timeout*1000,retry_options=types.HttpRetryOptions(attempts=1))) as client:
-            response=client.models.generate_content(model=os.environ.get("GEMINI_MODEL","gemini-3.5-flash-lite"),
+            response=client.models.generate_content(model=configured_model(),
                 contents=[types.Part.from_bytes(data=document,mime_type="application/pdf"),json.dumps(context,default=str)],
                 config=types.GenerateContentConfig(system_instruction=instruction,response_mime_type="application/json",response_json_schema=_STATEMENT_TRANSPORT_SCHEMA,temperature=0.1))
             return StatementDocumentExtraction.model_validate_json(response.text)

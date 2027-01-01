@@ -30,6 +30,7 @@ from app.api.routes.wealth import router as wealth_router
 from app.api.routes.balance_captures import router as balance_captures_router
 from app.api.routes.investment_gains import router as investment_gains_router
 from app.api.routes.internal_schedules import router as internal_schedules_router
+from app.api.routes.gemini_monitor import router as gemini_monitor_router
 
 def create_app() -> FastAPI:
     """
@@ -65,6 +66,7 @@ def create_app() -> FastAPI:
     app.include_router(devices_router)
     app.include_router(history_router)
     app.include_router(internal_schedules_router)
+    app.include_router(gemini_monitor_router)
 
     @app.get("/health", tags=["Health"])
     @app.get("/api/v1/health", tags=["Health"])

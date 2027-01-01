@@ -2382,3 +2382,38 @@ dialog::backdrop {
   .balance-suggestion { padding: 12px; }
   .balance-suggestion > strong { font-size: 14px; }
 }
+.gemini-notice, .gemini-settings {
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+.notice.gemini-notice {
+  color: #79501d;
+  font-size: 14px;
+}
+.gemini-notice details {
+  margin-top: 6px;
+  padding: 0;
+  border: none;
+}
+.gemini-notice summary {
+  cursor: pointer;
+  font-weight: 600;
+  margin-top: 4px;
+}
+.gemini-notice svg, .gemini-settings svg {
+  vertical-align: -3px;
+  margin-right: 4px;
+}
+.gemini-details {
+  font-size: 14px;
+  margin: 10px 0;
+}
+.gemini-details a {
+  color: inherit;
+  text-decoration: underline;
+}
+.gemini-settings small {
+  display: block;
+  color: var(--muted);
+  margin-top: 8px;
+}

@@ -8,6 +8,7 @@ from app.repositories import spending as repo, simplified_schema as schema
 from app.services import expense_review
 
 TERMINAL = {"committed", "rejected", "failed"}
+FAILED_EXPENSE = "识别未完成，本次未入账。请稍后重新截图记账。"
 
 
 def connection_factory(auth_connection):
@@ -60,7 +61,7 @@ def response(row, recovery=False):
     if row["status"] in TERMINAL:
         if recovery and row["status"] == "failed":
             return {"status": "failed", "request_id": str(row["id"]), "failure_code": row["failure_code"],
-                    "row_version": row["row_version"], "display_summary": ("识别未完成，本次请求已结束。核实后可重新记账。" if expense else "Capture failed. You may capture again with a new key."),
+                    "row_version": row["row_version"], "display_summary": (FAILED_EXPENSE if expense else "Capture failed. You may capture again with a new key."),
                     **(expense_review.terminal_fields() if expense else {})}, 200
         result = row["response_payload"]
         if expense:

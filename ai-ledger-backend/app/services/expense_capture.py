@@ -7,6 +7,7 @@ from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from app.services.gemini_diagnostics import request_context, log_failure
+from app.services.gemini_transport import InferenceStopped
 from app.domain.transactions import GeminiDependencyError
 from app.domain.capture_images import decode_image
 from app.domain.capture_edits import ReviseRequestPayload
@@ -297,9 +298,25 @@ def dependency_failure(factory, actor, identity):
         if current["status"] != "processing":
             return receipts.response(current)
         code = "CAPTURE_DEPENDENCY_UNAVAILABLE"
-        result = {"error": {"code": code, "message": "Capture failed. Recover using this request key.",
-            "retryable": True, "details": {"request_id": str(identity)}}}
-        return receipts.response(receipts.terminal(conn, actor, current, "failed", result, 503, code))
+        # The existing V2 Shortcut branches on status. iOS can interrupt on non-2xx.
+        # Only a durable terminal receipt may signal cleanup of the pending key.
+        shortcut = current["client_version"] == "expense-shortcut-v2-review"
+        result = {"status": "failed", "request_id": str(identity), "failure_code": code,
+            "display_summary": receipts.FAILED_EXPENSE, **expense_review.terminal_fields(),
+            "error": {"code": code, "message": "Recognition failed. No expense was saved.",
+                      "retryable": False, "details": {"request_id": str(identity)}}}
+        return receipts.response(receipts.terminal(conn, actor, current, "failed", result, 200 if shortcut else 503, code))
+
+
+def _retry_guard(factory, actor, original):
+    # Recheck after the delay, then release the connection before any network I/O.
+    def allowed():
+        with receipts.session(factory) as conn:
+            receipts.authorize(conn, actor)
+            current = receipts.get(conn, actor, original["id"])
+            return (current["status"] == original["status"]
+                    and current["row_version"] == original["row_version"])
+    return allowed
 
 
 def process(factory, actor, payload, model, fx_provider=None):
@@ -318,14 +335,17 @@ def process(factory, actor, payload, model, fx_provider=None):
         accounts, categories = references(conn, actor.household_id, uploader_user_id=actor.user_id)
         household = schema.get_household(conn, actor.household_id)
     try:
-        # No database connection is alive here. The SDK has a 40s timeout and no retry.
-        with request_context(row["id"]):
+        # No database connection during inference/backoff. Reserve time for FX and finalization.
+        with request_context(row["id"], deadline=started + 42, retry_guard=_retry_guard(factory, actor, row)):
             result = model.extract_expense(raw, mime, payload.get("note"), accounts, categories, captured_at=captured_at)
         proposed = initial_draft(result, captured_at, household, accounts, categories, actor.user_id, note=payload.get("note"))
         if time.monotonic() - started >= 45:
             with request_context(row["id"]):
                 log_failure("expense_extract", "capture_deadline", TimeoutError())
             return dependency_failure(factory, actor, row["id"])
+    except InferenceStopped:
+        with receipts.session(factory) as conn:
+            return receipts.response(receipts.get(conn, actor, row["id"]))
     except Exception as exc:
         if not isinstance(exc, GeminiDependencyError):
             with request_context(row["id"]):
@@ -388,9 +408,11 @@ def revise(factory, actor, identity, changes, model=None):
         if patch:
             fail("INVALID_REQUEST", "Use structured edits or a correction note, not both.")
         try:
-            with request_context(row["id"]):
+            with request_context(row["id"], retry_guard=_retry_guard(factory, actor, row)):
                 result = model.revise_expense_draft(row["draft_payload"], note, accounts, categories)
             patch = result.model_dump(mode="json", exclude_none=True, exclude={"raw_response"})
+        except InferenceStopped:
+            fail("DRAFT_CHANGED", "The draft changed. Reload it.", 409)
         except Exception as exc:
             if not isinstance(exc, GeminiDependencyError):
                 with request_context(row["id"]):

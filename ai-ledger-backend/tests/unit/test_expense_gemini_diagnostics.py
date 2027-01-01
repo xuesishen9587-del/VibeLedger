@@ -16,7 +16,8 @@ class ExpenseGeminiDiagnosticsTest(TestCase):
             return service.revise_expense_draft({"merchant": "SECRET_DRAFT"}, "SECRET_NOTE", [], [])
         return service.extract_expense(b"SECRET_IMAGE", "image/png", "SECRET_NOTE", [], [])
 
-    def test_failures_are_categorized_without_logging_sensitive_data(self):
+    @patch("app.services.gemini_transport.time.sleep")
+    def test_failures_are_categorized_without_logging_sensitive_data(self, _sleep):
         cases = [
             (ClientError(400, {"error": {"message": "SECRET_UPSTREAM schema"}}), None, "upstream", "400"),
             (ServerError(503, {"error": {"message": "SECRET_UPSTREAM"}}), None, "upstream", "503"),

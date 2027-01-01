@@ -8,16 +8,39 @@ import httpx
 
 
 _request_id = ContextVar("gemini_request_id", default=None)
+_deadline = ContextVar("gemini_deadline", default=None)
+_retry_guard = ContextVar("gemini_retry_guard", default=None)
 logger = logging.getLogger("app.gemini")
 
 
 @contextmanager
-def request_context(identity):
+def request_context(identity, *, deadline=None, retry_guard=None):
     token = _request_id.set(str(UUID(str(identity))))
+    time_token = _deadline.set(deadline)
+    guard_token = _retry_guard.set(retry_guard)
     try:
         yield
     finally:
+        _retry_guard.reset(guard_token)
+        _deadline.reset(time_token)
         _request_id.reset(token)
+
+
+def deadline():
+    return _deadline.get()
+
+
+def retry_allowed():
+    guard = _retry_guard.get()
+    return guard is None or guard()
+
+
+def log_retry(operation, attempt, delay_ms, exc):
+    status = getattr(exc, "code", None)
+    logger.warning(
+        "gemini_retry operation=%s request_id=%s attempt=%d delay_ms=%d upstream_status=%s",
+        operation, _request_id.get(), attempt, delay_ms, status if type(status) is int else None,
+    )
 
 
 def log_failure(operation, phase, exc):

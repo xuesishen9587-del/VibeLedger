@@ -195,7 +195,8 @@ function CaptureEditor({
               body: JSON.stringify(body),
             });
             setCurrent(result);
-            if (result.warnings.length)
+            if (result.warnings.some(w => balance ||
+                !["MISSING_ACCOUNT", "CATEGORY_UNCERTAIN"].includes(w.code)))
               throw new Error("还有几处需要核对，已在上方列出。");
             result = await api.request<typeof receipt>(base + "/confirm", {
               method: "POST",

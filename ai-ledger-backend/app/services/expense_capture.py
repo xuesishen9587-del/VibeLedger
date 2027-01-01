@@ -11,6 +11,7 @@ from app.services.gemini_transport import InferenceStopped
 from app.domain.transactions import GeminiDependencyError
 from app.domain.capture_images import decode_image
 from app.domain.capture_edits import ReviseRequestPayload
+from app.domain import expense_matching as hints
 from app.domain.expense_content import content_fields, extracted_content
 from pydantic import ValidationError
 from app.domain.spending import fail, money, business_date, money_text
@@ -91,6 +92,19 @@ def confidence(draft, name):
 
 
 def match_account_evidence(evidence, accounts, uploader_user_id=None):
+    return _payment_decision(evidence, accounts, uploader_user_id)[:2]
+
+
+def _payment_decision(evidence, accounts, uploader_user_id):
+    local = hints.payment_evidence(evidence, accounts)
+    if local is not None:
+        score = "distinctive_confidence" if evidence.get("distinctive_kind") else "label_confidence"
+        return local.record, evidence.get(score) if local.record else 0, local.conflict
+    account, confidence = _literal_evidence(evidence, accounts, uploader_user_id)
+    return account, confidence, False
+
+
+def _literal_evidence(evidence, accounts, uploader_user_id=None):
     """Resolve visible labels locally; only explicit identifying evidence can narrow them."""
     def reliable(value):
         return type(value) in (int, float) and math.isfinite(value) and .85 <= value <= 1
@@ -143,17 +157,35 @@ def match_account_evidence(evidence, accounts, uploader_user_id=None):
 def initial_draft(result, captured_at, household, accounts, categories, uploader_user_id=None, *, note=None):
     data = result.model_dump(mode="json", exclude={"raw_response"})
     field_confidence = dict(data.get("field_confidence") or {})
+    conflicts = set()
     if data.get("account_evidence") is not None:
-        account, field_confidence["account"] = match_account_evidence(data["account_evidence"], accounts, uploader_user_id)
+        account, field_confidence["account"], conflict = _payment_decision(
+            data["account_evidence"], accounts, uploader_user_id)
+        if conflict:
+            conflicts.add("account")
     else:
         account = match_account(data.get("from_account"), accounts, uploader_user_id, data.get("account_candidates"))
     category = match(data.get("category"), categories)
+    content = extracted_content(data, note=note)
+    payment = hints.payment(note, accounts)
+    purpose = hints.purpose(note, categories, content=content["expense_content"], merchant=data.get("merchant"))
+    if (payment.conflict or hints.contradicts_payment(payment.record, data.get("account_evidence"))
+            or (payment.record and account and account != payment.record and field_confidence.get("account", 0) >= .85)):
+        conflicts.add("account")
+    if payment.record:
+        account, field_confidence["account"] = payment.record, 1
+    if purpose.conflict:
+        conflicts.add("category")
+    elif purpose.record:
+        category, field_confidence["category"] = purpose.record, 1
     observed_date = data.get("occurred_on")
     date_source = "receipt"
     if not observed_date and data.get("date_evidence") == "current_payment":
         observed_date = captured_at.astimezone(ZoneInfo(household["timezone"])).date().isoformat()
         date_source = "capture_date"
-    return {**extracted_content(data, note=note), "occurred_on": observed_date, "merchant": (data.get("merchant") or "")[:240] or None,
+    conflicts.update(hints.financial_conflicts(note, {**data, "occurred_on": observed_date}))
+    return {**content, **({"capture_conflicts": sorted(conflicts)} if conflicts else {}),
+        "occurred_on": observed_date, "merchant": (data.get("merchant") or "")[:240] or None,
         "original_amount": data.get("original_amount"), "original_currency": data.get("original_currency"),
         "from_account": {"id": str(account["id"]), "name": account["name"]} if account else None,
         "category": {"id": str(category["id"]), "name": category["name"]} if category else None,
@@ -179,6 +211,10 @@ def validate_draft(conn, actor, draft, request_row, *, confirming=False):
         warnings.append({"code": code, "message": message})
         blocked |= blocking
         confirmation_blocked |= confirmation_blocking
+    if not confirming:
+        for field in draft.get("capture_conflicts", []):
+            warning("CAPTURE_CONFLICT_" + field.upper(), "Check conflicting capture details.",
+                    confirmation_blocking=False)
     if draft.get("intent") != "expense":
         warning("EXPENSE_INTENT_UNCERTAIN", "Confirm that this is an expense by correcting its intent.")
     elif not confirming and not confidence(draft, "intent"):
@@ -404,6 +440,7 @@ def revise(factory, actor, identity, changes, model=None):
         observed_version = row["row_version"]
         accounts, categories = references(conn, actor.household_id)
     patch = {k: v for k, v in changes.items() if k not in ("expected_version", "correction_note")}
+    revised_conflicts = set()
     if note:
         if patch:
             fail("INVALID_REQUEST", "Use structured edits or a correction note, not both.")
@@ -425,10 +462,19 @@ def revise(factory, actor, identity, changes, model=None):
                 "expense_content_confidence": 1}, note=note)
             if content["expense_content"]:
                 patch["expense_content"] = content["expense_content"]
-        for source, target, refs in (("from_account", "from_account_id", accounts), ("category", "category_id", categories)):
-            if source in patch:
+        for source, target, refs, choice in (
+                ("from_account", "from_account_id", accounts, hints.payment(note, accounts)),
+                ("category", "category_id", categories, hints.purpose(note, categories, revision=True))):
+            if choice.conflict:
+                patch.pop(source, None)
+                revised_conflicts.add("account" if source == "from_account" else "category")
+            elif choice.record:
+                patch.pop(source, None)
+                patch[target] = str(choice.record["id"])
+            elif source in patch:
                 selected = match(patch.pop(source), refs)
-                patch[target] = str(selected["id"]) if selected else None
+                if selected:
+                    patch[target] = str(selected["id"])
         try:
             # Model output crosses the same bounds as structured user edits.
             patch = ReviseRequestPayload.model_validate(patch).model_dump(mode="json", exclude_unset=True)
@@ -445,6 +491,7 @@ def revise(factory, actor, identity, changes, model=None):
         receipts.authorize(conn, actor)
         draft = dict(current["draft_payload"])
         user_fields = set(draft.get("user_fields", []))
+        conflicts = set(draft.get("capture_conflicts", [])) | revised_conflicts
         for key, value in patch.items():
             if key in ("from_account_id", "category_id"):
                 getter = schema.get_account if key == "from_account_id" else schema.get_category
@@ -454,15 +501,21 @@ def revise(factory, actor, identity, changes, model=None):
                 if key == "category_id" and reference and reference["category_type"] != "expense":
                     fail("CATEGORY_MISMATCH", "Select an expense category.")
                 draft["from_account" if key == "from_account_id" else "category"] = {"id": str(reference["id"]), "name": reference["name"]} if reference else None
-                user_fields.add("account" if key == "from_account_id" else "category")
+                field = "account" if key == "from_account_id" else "category"
             else:
                 draft[key] = value
-                user_fields.add({"original_amount": "amount", "original_currency": "currency", "occurred_on": "date"}.get(key, key))
+                field = {"original_amount": "amount", "original_currency": "currency", "occurred_on": "date"}.get(key, key)
+            user_fields.add(field)
+            conflicts.discard(field)
             if key == "occurred_on":
                 draft["date_source"] = "manual"
         if "expense_content" in patch:
             draft.update(content_fields(patch["expense_content"], "user_note" if note else "manual"))
         draft["user_fields"] = sorted(user_fields)
+        if conflicts:
+            draft["capture_conflicts"] = sorted(conflicts)
+        else:
+            draft.pop("capture_conflicts", None)
         draft, _, _ = validate_draft(conn, actor, draft, current)
         return receipts.response(receipts.draft(conn, actor, current, draft))
 

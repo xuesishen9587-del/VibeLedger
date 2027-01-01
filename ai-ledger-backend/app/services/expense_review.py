@@ -1,6 +1,11 @@
 """Deterministic expense text for clients; no AI calls or financial decisions."""
 
 INSTALLMENT_NOTICE = "检测到分期，请在网页端处理。"
+CONFLICT_LABELS = {
+    "CAPTURE_CONFLICT_ACCOUNT": "支付账户", "CAPTURE_CONFLICT_CATEGORY": "分类",
+    "CAPTURE_CONFLICT_AMOUNT": "金额", "CAPTURE_CONFLICT_CURRENCY": "币种",
+    "CAPTURE_CONFLICT_DATE": "日期",
+}
 
 
 def text(value, fallback="未识别"):
@@ -26,6 +31,9 @@ def summary(draft, *, saved=False):
     if draft.get("remarks"):
         lines.append(f"备注：{text(draft['remarks'])}")
     codes = {w["code"] for w in draft.get("warnings", [])}
+    conflicts = [label for code, label in CONFLICT_LABELS.items() if code in codes]
+    if conflicts and not saved:
+        lines.append("信息有冲突，请核对" + "、".join(conflicts) + "后再确认。")
     if "POSSIBLE_DUPLICATE" in codes:
         lines.append("可能已记过；确认保存会另外记录一笔，请先核对。")
     if codes & {"UNCERTAIN_AMOUNT", "UNCERTAIN_CURRENCY", "UNCERTAIN_DATE", "EXPENSE_INTENT_UNCERTAIN"}:
@@ -49,7 +57,7 @@ def presentation(draft):
         prompt, action = "请重新读取草稿后核对。", "recover"
     else:
         codes = {w["code"] for w in draft.get("warnings", [])}
-        labels = []
+        labels = [label for code, label in CONFLICT_LABELS.items() if code in codes]
         for code, label in (("INVALID_AMOUNT", "金额及币种"), ("INVALID_DATE", "日期"),
                             ("PAYMENT_MODE_REQUIRED", "一次性或分期付款"),
                             ("EXPENSE_INTENT_UNCERTAIN", "消费性质"), ("UNCERTAIN_AMOUNT", "金额"),

@@ -1190,6 +1190,17 @@
       },
       "ModelReport": {
         "properties": {
+          "access": {
+            "default": "unknown",
+            "enum": [
+              "verified",
+              "denied",
+              "unknown",
+              "not_configured"
+            ],
+            "title": "Access",
+            "type": "string"
+          },
           "basis": {
             "anyOf": [
               {
@@ -1227,6 +1238,30 @@
             "title": "Catalog",
             "type": "string"
           },
+          "catalog_issue": {
+            "anyOf": [
+              {
+                "enum": [
+                  "timeout",
+                  "network",
+                  "permission",
+                  "rejected",
+                  "rate_limited",
+                  "service",
+                  "invalid_response",
+                  "incomplete",
+                  "methods_unknown",
+                  "unsupported",
+                  "not_listed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalog Issue"
+          },
           "checked_at": {
             "format": "date-time",
             "title": "Checked At",
@@ -1246,6 +1281,30 @@
           "model": {
             "title": "Model",
             "type": "string"
+          },
+          "schedule_issue": {
+            "anyOf": [
+              {
+                "enum": [
+                  "timeout",
+                  "network",
+                  "permission",
+                  "rejected",
+                  "rate_limited",
+                  "service",
+                  "invalid_response",
+                  "incomplete",
+                  "methods_unknown",
+                  "unsupported",
+                  "not_listed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Issue"
           },
           "shutdown": {
             "anyOf": [

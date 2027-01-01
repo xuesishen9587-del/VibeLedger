@@ -2409,6 +2409,44 @@ dialog::backdrop {
   font-size: 14px;
   margin: 10px 0;
 }
+.gemini-model {
+  display: block;
+  margin-top: 6px;
+}
+.gemini-checks {
+  margin: 0 0 12px;
+  padding: 2px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: white;
+}
+.gemini-checks > div {
+  display: grid;
+  grid-template-columns: 4em minmax(0, 1fr);
+  align-items: baseline;
+  gap: 12px;
+  padding: 9px 0;
+}
+.gemini-checks > div + div {
+  border-top: 1px solid var(--line);
+}
+.gemini-checks dt { color: var(--muted); }
+.gemini-checks dd {
+  margin: 0;
+  padding-left: 20px;
+  text-indent: -20px;
+}
+.gemini-checks .confirmed { color: var(--green); }
+.gemini-checks .attention { color: #855310; }
+.gemini-details small { display: block; margin-top: 6px; }
+.gemini-history {
+  margin: 10px 0;
+  padding: 8px 12px;
+  border-left: 3px solid #b5caba;
+  font-size: 13px;
+  color: var(--muted);
+  background: var(--canvas);
+}
 .gemini-details a {
   color: inherit;
   text-decoration: underline;

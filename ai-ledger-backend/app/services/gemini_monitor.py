@@ -16,6 +16,10 @@ SCHEDULE = "https://aistudio.google.com/docs/deprecations.md"
 CATALOG = "https://generativelanguage.googleapis.com/v1beta/models"
 MODEL_ID = re.compile(r"gemini-[a-z0-9][a-z0-9.-]{0,89}")
 FLASH = re.compile(r"gemini-(\d+)(?:\.(\d+))?-flash(-lite)?")
+CheckIssue = Literal[
+    "timeout", "network", "permission", "rejected", "rate_limited", "service",
+    "invalid_response", "incomplete", "methods_unknown", "unsupported", "not_listed",
+]
 
 
 class ModelReport(BaseModel):
@@ -26,6 +30,9 @@ class ModelReport(BaseModel):
     shutdown: date | None = None
     candidate: str | None = None
     basis: Literal["official", "same_tier", "flash"] | None = None
+    access: Literal["verified", "denied", "unknown", "not_configured"] = "unknown"
+    catalog_issue: CheckIssue | None = None
+    schedule_issue: CheckIssue | None = None
 
 
 class _Tables(HTMLParser):
@@ -76,22 +83,70 @@ def parse_schedule(text):
     return entries
 
 
-def _catalog(client, key):
-    available = set()
+def _issue(error: httpx.HTTPError) -> CheckIssue:
+    # Keep diagnostics bounded. Never expose remote text, headers or exception details.
+    if isinstance(error, httpx.TimeoutException):
+        return "timeout"
+    if isinstance(error, httpx.HTTPStatusError):
+        code = error.response.status_code
+        if code in (401, 403):
+            return "permission"
+        if code == 429:
+            return "rate_limited"
+        return "rejected" if 400 <= code < 500 else "service"
+    return "network"
+
+
+def _catalog(client, key, report):
+    """Only a complete listing can establish absence. Methods are optional per model."""
+    available, unsupported, unknown = set(), set(), set()
+    unnamed = False
+    seen_tokens = set()
     params = {"pageSize": 1000}
-    # An incomplete listing must never be reported as a model disappearing.
     for _ in range(4):
         response = client.get(CATALOG, params=params, headers={"x-goog-api-key": key})
         response.raise_for_status()
         page = response.json()
+        if not isinstance(page, dict) or not isinstance(page.get("models"), list):
+            raise ValueError
+        report.access = "verified"
         for item in page["models"]:
-            if "generateContent" in item["supportedGenerationMethods"]:
-                available.add(item["name"].removeprefix("models/"))
+            name = item.get("name") if isinstance(item, dict) else None
+            if not isinstance(name, str) or not name.startswith("models/") or not name[7:].strip():
+                unnamed = True
+                continue
+            model = name.removeprefix("models/")
+            methods = item.get("supportedGenerationMethods")
+            if (not isinstance(methods, list) or not methods
+                    or not all(isinstance(m, str) and m.strip() for m in methods)):
+                unknown.add(model)
+            elif "generateContent" in methods:
+                available.add(model)
+            else:
+                unsupported.add(model)
         token = page.get("nextPageToken")
-        if not token:
-            return available or None
+        if token is None or token == "":
+            break
+        if not isinstance(token, str) or token in seen_tokens or not token.strip():
+            report.catalog_issue = "incomplete"
+            return set()
+        seen_tokens.add(token)
         params["pageToken"] = token
-    return None
+    else:
+        report.catalog_issue = "incomplete"
+        return set()
+
+    if report.model in available:
+        report.catalog = "available"
+    elif report.model in unknown:
+        report.catalog_issue = "methods_unknown"
+    elif report.model == "unknown" or unnamed or not (available or unsupported):
+        report.catalog_issue = "invalid_response"
+    else:
+        report.catalog = "missing"
+        if report.model in unsupported:
+            report.catalog_issue = "unsupported"
+    return available
 
 
 def _candidate(current, replacement, entries, available):
@@ -114,24 +169,33 @@ def inspect_model(model, key, client, now):
                          checked_at=now, lifecycle="unknown", catalog="unverified")
     if not key:
         report.catalog = "not_configured"
+        report.access = "not_configured"
         return report
+    entries = {}
     try:
         response = client.get(SCHEDULE)
         response.raise_for_status()
         entries = parse_schedule(response.text)
-    except (httpx.HTTPError, ValueError):
-        entries = {}
+        if model not in entries:
+            report.schedule_issue = "not_listed" if entries else "invalid_response"
+    except httpx.HTTPError as exc:
+        report.schedule_issue = _issue(exc)
+    except ValueError:
+        report.schedule_issue = "invalid_response"
+    available = set()
     try:
-        available = _catalog(client, key)
-    except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
-        available = None
-    if available is not None and report.model != "unknown":
-        report.catalog = "available" if model in available else "missing"
+        available = _catalog(client, key, report)
+    except httpx.HTTPError as exc:
+        report.catalog_issue = _issue(exc)
+        if report.catalog_issue == "permission":
+            report.access = "denied"
+    except ValueError:
+        report.catalog_issue = "invalid_response"
     state, when, replacement = entries.get(model, ("unknown", None, None))
     report.lifecycle = "date_reached" if when and when <= now.date() else state
     report.shutdown = when
     if report.catalog == "missing" or report.lifecycle in ("scheduled", "date_reached", "review"):
-        report.candidate, report.basis = _candidate(model, replacement, entries, available or set())
+        report.candidate, report.basis = _candidate(model, replacement, entries, available)
     return report
 
 

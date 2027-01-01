@@ -480,7 +480,7 @@ class TestS1HistoryAndAudit(unittest.TestCase):
 class TestS1AccountCategoryUIFoundations(unittest.TestCase):
     """
     Acceptance UI-01 (Account, Category, and Settings Foundations):
-    - 15 expense categories + 3 income categories with descriptions
+    - 15 expense categories + 4 income categories with descriptions
     - Fallback category rules (is_fallback=True, cannot be archived)
     - Account constraints (credit risk must be null, closed account dates)
     - Household settings bounds (ratio > 0 and <= 1)
@@ -488,9 +488,10 @@ class TestS1AccountCategoryUIFoundations(unittest.TestCase):
     """
 
     def test_canonical_categories_defined(self):
-        """Verify exact 15 expense and 3 income categories defined with descriptions."""
+        """Verify exact 15 expense and 4 income categories defined with descriptions."""
         self.assertEqual(len(EXPENSE_CATEGORIES), 15)
-        self.assertEqual(len(INCOME_CATEGORIES), 3)
+        self.assertEqual(len(INCOME_CATEGORIES), 4)
+        self.assertIn("Gift Income", {c[0] for c in INCOME_CATEGORIES})
 
         # Check expense fallback
         expense_fallbacks = [c for c in EXPENSE_CATEGORIES if c[2] is True]
@@ -582,7 +583,8 @@ class TestS1AccountCategoryUIFoundations(unittest.TestCase):
             None, {"id": str(uuid.uuid4())},
             None, {"id": str(uuid.uuid4())},
             None, {"id": str(uuid.uuid4())},
-            # 3 income categories lookup (all None)
+            # 4 income categories lookup (all None)
+            None, {"id": str(uuid.uuid4())},
             None, {"id": str(uuid.uuid4())},
             None, {"id": str(uuid.uuid4())},
             None, {"id": str(uuid.uuid4())},
@@ -593,7 +595,7 @@ class TestS1AccountCategoryUIFoundations(unittest.TestCase):
         ]
 
         summary1 = bootstrap_simplified_environment(mock_conn, household_name="Test Household")
-        self.assertEqual(summary1["categories_created"], 18)
+        self.assertEqual(summary1["categories_created"], 19)
         self.assertEqual(summary1["accounts_created"], 3)
 
         # Second pass: all exist and match perfectly
@@ -606,7 +608,7 @@ class TestS1AccountCategoryUIFoundations(unittest.TestCase):
         # 15 expense categories
         for _, desc, fallback in EXPENSE_CATEGORIES:
             second_pass_side_effects.append((str(uuid.uuid4()), "expense", desc, fallback, "active"))
-        # 3 income categories
+        # 4 income categories
         for _, desc, fallback in INCOME_CATEGORIES:
             second_pass_side_effects.append((str(uuid.uuid4()), "income", desc, fallback, "active"))
         # 3 starter accounts
@@ -617,7 +619,7 @@ class TestS1AccountCategoryUIFoundations(unittest.TestCase):
 
         summary2 = bootstrap_simplified_environment(mock_conn, household_name="Test Household")
         self.assertEqual(summary2["categories_created"], 0)
-        self.assertEqual(summary2["categories_verified"], 18)
+        self.assertEqual(summary2["categories_verified"], 19)
         self.assertEqual(summary2["accounts_created"], 0)
         self.assertEqual(summary2["accounts_verified"], 3)
 

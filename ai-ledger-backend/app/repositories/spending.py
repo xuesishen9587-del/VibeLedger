@@ -72,9 +72,9 @@ def list_records(conn, household_id, filters, cursor=None, limit=50):
 
 def duplicate_candidates(conn, household_id, record):
     return rows(conn, "SELECT * FROM transactions WHERE household_id=%s AND status='committed' "
-                "AND transaction_type='expense' AND occurred_on=%s AND original_amount=%s "
+                "AND transaction_type=%s AND occurred_on=%s AND original_amount=%s "
                 "AND original_currency=%s AND merchant_normalized IS NOT DISTINCT FROM %s "
                 "AND (account_id=%s OR account_id IS NULL OR %s::uuid IS NULL) ORDER BY id",
-                (household_id, record["occurred_on"], record["original_amount"],
+                (household_id, record.get("transaction_type", "expense"), record["occurred_on"], record["original_amount"],
                  record["original_currency"], record.get("merchant_normalized"),
                  record.get("account_id"), record.get("account_id")))

@@ -46,7 +46,7 @@ def render(client, review_only=False):
     category_names = {c["id"]: c["name"] for c in categories}
     if counts["drafts"] and review_only:
         from capture_review import render as render_capture_review
-        render_capture_review(client, save, account_names, expense_categories)
+        render_capture_review(client, save, account_names, categories)
     elif counts["drafts"]:
         st.info(f"另有 {counts['drafts']} 条截图草稿，请进入支出复核页面处理。")
     if counts["schedule_occurrences"]:

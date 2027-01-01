@@ -1,3 +1,4 @@
+import { IncomeSummary } from "../components/IncomeSummary";
 import { ExpenseLabel } from "../components/ExpenseLabel";
 import {
   ArrowUpRight,
@@ -61,8 +62,9 @@ export function Home() {
           </>
         }
       >
-        本月支出、家庭资产和待处理事项。
+        本月收支、家庭资产和待处理事项。
       </Heading>
+      {spending.data && <IncomeSummary report={spending.data} compact add={() => navigate("/spending/income")} />}
       <ErrorBox error={wealth.error} retry={wealth.reload} />
       {wealth.loading ? (
         <Loading />
@@ -87,7 +89,7 @@ export function Home() {
       <div className="home-grid">
         <Card
           title="本月支出分类"
-          action={<LinkButton to="/spending">查看支出</LinkButton>}
+          action={<LinkButton to="/spending">查看明细</LinkButton>}
         >
           {spending.loading ? (
             <Loading />
@@ -162,6 +164,7 @@ export function Home() {
                   <div>
                     <ExpenseLabel row={t} />
                     <small>
+                      {t.transaction_type === "cash_income" ? "收入 · " : t.transaction_type === "refund" ? "退款 · " : ""}
                       {day(t.occurred_on)} ·{" "}
                       {accounts.find((a) => a.id === t.account_id)?.name ||
                         "未选账户"}
@@ -169,10 +172,10 @@ export function Home() {
                   </div>
                   <b
                     className={
-                      t.transaction_type === "refund" ? "positive" : ""
+                      t.transaction_type !== "expense" ? "positive" : ""
                     }
                   >
-                    {t.transaction_type === "refund" ? "+" : "−"}
+                    {t.transaction_type !== "expense" ? "+" : "−"}
                     {money(t.original_amount, t.original_currency)}
                   </b>
                 </div>

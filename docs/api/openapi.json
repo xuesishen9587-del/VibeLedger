@@ -1133,6 +1133,32 @@
         "title": "ImagePayload",
         "type": "object"
       },
+      "IncomeMonthRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed_zero": {
+            "title": "Confirmed Zero",
+            "type": "boolean"
+          },
+          "expected_version": {
+            "minimum": 0.0,
+            "title": "Expected Version",
+            "type": "integer"
+          },
+          "month": {
+            "pattern": "^[1-9][0-9]{3}-(0[1-9]|1[0-2])$",
+            "title": "Month",
+            "type": "string"
+          }
+        },
+        "required": [
+          "month",
+          "confirmed_zero",
+          "expected_version"
+        ],
+        "title": "IncomeMonthRequest",
+        "type": "object"
+      },
       "LearningSummary": {
         "properties": {
           "account": {
@@ -2159,6 +2185,7 @@
               {
                 "enum": [
                   "expense",
+                  "cash_income",
                   "refund",
                   "transfer",
                   "repayment",
@@ -6020,6 +6047,79 @@
         "summary": "Balance Estimate Suggestions",
         "tags": [
           "Last reported wealth"
+        ]
+      }
+    },
+    "/api/v1/reports/income-month": {
+      "post": {
+        "operationId": "set_income_month_api_v1_reports_income_month_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IncomeMonthRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Income Month",
+        "tags": [
+          "Spending and Review"
         ]
       }
     },

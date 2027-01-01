@@ -146,6 +146,77 @@ class TestS2CaptureDb(BaseDbTestCase):
         self.assertEqual(self.client.post(base + "/cancel").json()["status"], "rejected")
         self.assertEqual(self.preview(key).json()["status"], "rejected")
 
+    def test_income_requires_confirmation_and_stays_out_of_expense_totals(self):
+        salary = schema.create_category(self.conn, self.hh, "Salary", "income")
+        schema.create_category(self.conn, self.hh, "Other income", "income", is_fallback=True)
+        self.conn.commit()
+        self.model.set_next_result(self.result(intent="cash_income", category=None, payment_mode=None))
+        key = str(uuid4())
+        draft = self.capture(key, note="年终奖金").json()
+        self.assertEqual(draft["status"], "needs_confirmation")
+        self.assertEqual(draft["next_action"], "confirm")
+        self.assertIn("收入", draft["display_summary"])
+        self.assertEqual(draft["draft"]["category"]["id"], str(salary["id"]))
+        self.assertIsNone(draft["draft"]["payment_mode"])
+        self.assertEqual(self.edit(draft["request_id"], expected_version=draft["row_version"],
+                                   category_id=str(self.category)).status_code, 422)
+        route = f"/api/v1/ingestion-requests/{draft['request_id']}/confirm"
+        result = self.client.post(route, json={"expected_version": draft["row_version"]}).json()
+        self.assertEqual(result["transaction_type"], "cash_income")
+        self.assertEqual(self.capture(key, note="年终奖金").json(), result)
+        self.assertEqual(self.model.call_count, 1)
+        self.actor = self.browser
+        summary = self.client.get("/api/v1/reports/spending?from=2026-01-01&to=2026-01-31").json()["month_summary"]
+        self.assertEqual((summary["net_spending"], summary["surplus"]), ("0.00", "28.50"))
+        self.model.set_next_result(self.result(intent="cash_income", category="Salary"))
+        again = self.preview(str(uuid4()), "工资").json()
+        self.assertIn("POSSIBLE_DUPLICATE", {w["code"] for w in again["warnings"]})
+
+    def test_browser_gift_revision_refund_and_direction_guard(self):
+        gift = schema.create_category(self.conn, self.hh, "Gift Income", "income")
+        self.conn.commit()
+        self.actor = self.browser
+        self.model.set_next_result(self.result(intent="cash_income", category="Other"))
+        draft = self.preview(str(uuid4()), "收到红包").json()
+        self.assertEqual(draft["draft"]["category"]["id"], str(gift["id"]))
+        self.assertTrue(draft["confirmation_ready"])
+        self.model.set_next_result(self.result(intent="cash_income", category="Gift Income"))
+        conflict = self.preview(str(uuid4()), "家庭内部转账").json()
+        self.assertFalse(conflict["confirmation_ready"])
+        self.assertIn("CAPTURE_CONFLICT_INTENT", {w["code"] for w in conflict["warnings"]})
+        self.model.set_next_result(self.result(intent="refund"))
+        refund = self.preview(str(uuid4()), "").json()
+        self.assertFalse(refund["confirmation_ready"])
+        self.assertIn("REFUND_NOTE_REQUIRED", {w["code"] for w in refund["warnings"]})
+        edited = self.edit(refund["request_id"], expected_version=refund["row_version"], remarks="退货").json()
+        saved = self.client.post(f"/api/v1/ingestion-requests/{refund['request_id']}/confirm",
+                                 json={"expected_version": edited["row_version"]}).json()
+        self.assertEqual(saved["transaction_type"], "refund")
+
+    def test_income_requires_receipt_date_and_zero_is_browser_only(self):
+        schema.create_category(self.conn, self.hh, "Interest", "income")
+        self.conn.commit()
+        self.model.set_next_result(self.result(intent="cash_income", occurred_on=None,
+                                               date_evidence="current_payment", category="Interest"))
+        draft = self.capture(note="分红").json()
+        self.assertFalse(draft["confirmation_ready"])
+        self.assertIsNone(draft["draft"]["occurred_on"])
+        self.assertEqual(self.client.post("/api/v1/reports/income-month",
+            json={"month": "2026-01", "confirmed_zero": True, "expected_version": 0},
+            headers={"Idempotency-Key": str(uuid4())}).status_code, 403)
+
+    def test_change_from_uncertain_to_income_uses_only_income_categories(self):
+        salary = schema.create_category(self.conn, self.hh, "Salary", "income")
+        self.conn.commit()
+        self.model.set_next_result(self.result(intent="unknown"))
+        draft = self.capture().json()
+        self.model.set_next_revision_result(ExpenseRevisionResult(intent="cash_income"))
+        fixed = self.client.post(f"/api/v1/ingestion-requests/{draft['request_id']}/revise", json={
+            "expected_version": draft["row_version"], "correction_note": "这是工资收入"}).json()
+        self.assertEqual(fixed["draft"]["category"]["id"], str(salary["id"]))
+        self.assertTrue(fixed["confirmation_ready"])
+        self.assertIsNone(fixed["draft"]["payment_mode"])
+
     def test_clear_capture_preserves_wire_and_replays_without_ai(self):
         key = str(uuid4())
         response = self.capture(key)

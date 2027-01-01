@@ -61,6 +61,16 @@ export const riskLabel: Record<string, string> = {
   unclassified: "未分类",
 };
 export const currencies = ["CNY", "SGD", "USD", "EUR", "JPY"];
+export function incomeCategory(name: string) {
+  const descriptions: Record<string, string> = {
+    salary: "工资、奖金和津贴",
+    "gift income": "红包与礼金",
+    interest: "利息与分红",
+    "other income": "其他收入",
+  };
+  const label = descriptions[name.trim().toLowerCase()];
+  return label ? label + " · " + name : name;
+}
 export function sumDecimal(values: string[]) {
   const parsed = values.map((v) => /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(v));
   if (parsed.some((v) => !v)) return null;

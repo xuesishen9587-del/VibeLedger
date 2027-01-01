@@ -18,7 +18,7 @@ class ReviseRequestPayload(BaseModel):
     payment_mode: Optional[Literal["one_off", "installment"]] = None
     total_periods: Optional[int] = Field(None, ge=1, le=1200)
     remarks: Optional[str] = Field(None, max_length=2000)
-    intent: Optional[Literal["expense", "refund", "transfer", "repayment", "failed", "pending", "unknown"]] = None
+    intent: Optional[Literal["expense", "cash_income", "refund", "transfer", "repayment", "failed", "pending", "unknown"]] = None
     action: Optional[Literal["record_full_purchase", "use_schedule_period"]] = None
     schedule_id: Optional[UUID] = None
     period_no: Optional[int] = Field(None, ge=1)

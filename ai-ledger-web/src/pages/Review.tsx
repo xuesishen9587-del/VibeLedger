@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { useApp, useResource, navigate } from "../lib/context";
 import { query } from "../lib/api";
-import { money, day, currencies, sumDecimal } from "../lib/format";
+import { money, day, currencies, sumDecimal, incomeCategory, kindLabel } from "../lib/format";
 import { errorMessage } from "../lib/errors";
 import {
   Heading,
@@ -76,6 +76,9 @@ export function CaptureEditor({
     balance ? (current.draft as CaptureDraft).rows : [],
   );
   const d = current.draft as ExpenseDraft;
+  const [intent, setIntent] = useState(d.intent || "unknown");
+  const income = intent === "cash_income";
+  const incoming = income || intent === "refund";
   const duplicates = d.duplicate_ids || [];
   const [paymentMode, setPaymentMode] = useState(d.payment_mode || ""),
     [action, setAction] = useState(d.action || ""),
@@ -108,18 +111,19 @@ export function CaptureEditor({
           ? "放弃这次识别？"
           : balance
             ? "核对截图里的余额"
-            : "核对这笔消费"
+            : income ? "核对这笔收入" : incoming ? "核对这笔退款" : "核对这笔消费"
       }
       onClose={onClose}
     >
       {current.warnings.map((w, i) => (
         <p className="notice warning" key={i}>
-          {errorMessage(w.code)}
+          {incoming && w.code === "MISSING_ACCOUNT" ? "收款账户未识别，可在保存后补充。" : errorMessage(w.code)}
         </p>
       ))}
       <ActionForm
         label={
-          discard ? "确认放弃" : balance ? "确认并保存余额" : "确认并保存消费"
+          discard ? "确认放弃" : balance ? "确认并保存余额" :
+            income ? "确认并保存收入" : incoming ? "确认并保存退款" : "确认并保存消费"
         }
         onSave={async (f) => {
           const base = "/ingestion-requests/" + current.request_id;
@@ -175,9 +179,9 @@ export function CaptureEditor({
                   merchant: String(f.get("merchant")),
                   from_account_id: String(f.get("account")) || null,
                   category_id: String(f.get("category")) || null,
-                  intent: String(f.get("intent")),
-                  payment_mode: paymentMode,
-                  ...(paymentMode === "installment"
+                  intent,
+                  payment_mode: incoming ? null : paymentMode,
+                  ...(!incoming && paymentMode === "installment"
                     ? {
                         action,
                         ...(action === "use_schedule_period"
@@ -295,7 +299,21 @@ export function CaptureEditor({
           </>
         ) : (
           <>
-            <Field label="这笔金额怎样记？">
+            <Field label="性质">
+              <select name="intent" value={intent} onChange={e => setIntent(e.target.value)}>
+                <option value="unknown">待确认</option>
+                <option value="expense">消费</option>
+                <option value="cash_income">收入</option>
+                <option value="refund">退款</option>
+                <option value="transfer">转账</option>
+                <option value="repayment">还款</option>
+                <option value="failed">交易失败</option>
+                <option value="pending">尚未完成</option>
+              </select>
+            </Field>
+            {income && <p className="income-advice">请核对款项已收到，排除家庭内部转账、还款和退款。收入不会改变账户余额。</p>}
+            {intent === "refund" && <p className="income-advice">退款按收到日期抵减支出，请填写对应的原消费。</p>}
+            {!incoming && <Field label="这笔金额怎样记？">
               <select
                 value={paymentMode}
                 required
@@ -305,8 +323,8 @@ export function CaptureEditor({
                 <option value="one_off">一次性消费</option>
                 <option value="installment">分期消费</option>
               </select>
-            </Field>
-            {paymentMode === "installment" && (
+            </Field>}
+            {!incoming && paymentMode === "installment" && (
               <>
                 <Field label="分期的处理方式">
                   <select
@@ -388,31 +406,22 @@ export function CaptureEditor({
                   required
                 />
               </Field>
-              <Field label="性质">
-                <select name="intent" defaultValue={d.intent || "unknown"}>
-                  <option value="unknown">待确认</option>
-                  <option value="expense">消费</option>
-                  <option value="refund">退款</option>
-                  <option value="transfer">转账</option>
-                  <option value="repayment">还款</option>
-                </select>
-              </Field>
             </div>
-            <Field label="消费内容">
+            <Field label={income ? "收入项目" : "消费内容"}>
               <input
                 name="expense_content"
-                aria-label="消费内容"
+                aria-label={income ? "收入项目" : "消费内容"}
                 maxLength={160}
                 defaultValue={d.expense_content || ""}
-                placeholder="用途待补充"
+                placeholder={income ? "例如工资、红包" : "用途待补充"}
               />
               <small>{contentSource(d)}</small>
             </Field>
-            <Field label="商户">
+            <Field label={income ? "收入来源" : "商户"}>
               <input name="merchant" defaultValue={d.merchant || ""} />
             </Field>
-            <Field label="账户">
-              <select name="account" defaultValue={d.from_account?.id || ""}>
+            <Field label={incoming ? "收款账户" : "账户"}>
+              <select name="account" key={intent} defaultValue={intent === d.intent ? d.from_account?.id || "" : ""}>
                 <option value="">暂不选择</option>
                 {accounts
                   .filter((a) => a.status === "active")
@@ -424,22 +433,23 @@ export function CaptureEditor({
               </select>
             </Field>
             <Field label="分类">
-              <select name="category" defaultValue={d.category?.id || ""}>
+              <select name="category" key={intent} required={income}
+                defaultValue={intent === d.intent ? d.category?.id || "" : ""}>
                 <option value="">待分类</option>
                 {categories
                   .filter(
                     (c) =>
-                      c.category_type === "expense" && c.status === "active",
+                      c.category_type === (income ? "income" : "expense") && c.status === "active",
                   )
                   .map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name}
+                      {income ? incomeCategory(c.name) : c.name}
                     </option>
                   ))}
               </select>
             </Field>
-            <Field label="备注">
-              <input name="remarks" defaultValue={d.remarks || ""} />
+            <Field label={intent === "refund" ? "退款说明" : "备注"}>
+              <input name="remarks" required={intent === "refund"} defaultValue={d.remarks || ""} />
             </Field>
             {duplicates.length > 0 && (
               <label className="check" key={duplicates.join(",")}>
@@ -684,7 +694,7 @@ export function ReviewPage({ identity }: { identity?: string }) {
                             )?.name || "账户") + "账单"
                           : balance
                             ? "截图里的账户余额"
-                            : expenseTitle(r.draft as ExpenseDraft)}
+                            : (kindLabel[(r.draft as ExpenseDraft).intent] || "待确认") + " · " + expenseTitle(r.draft as ExpenseDraft)}
                       </strong>
                       {!statement && !balance && (
                         <small>

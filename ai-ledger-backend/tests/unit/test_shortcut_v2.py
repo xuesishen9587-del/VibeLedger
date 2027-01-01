@@ -268,6 +268,7 @@ class ShortcutFlowTests(TestCase):
         self.assertEqual(saved["status"], "rejected")
         self.state = mock_api.State(); self.state.scenario = "processing"
         flow = Simulator(self.workflow, self.state, answers=[""], choices=["取消"]).run()
+        self.assertIn("仍在进行", flow.menus[0][0])
         self.assertEqual(self.state.counts["transactions"], 0)
         self.assertFalse(flow.files)
 
@@ -362,7 +363,7 @@ class ShortcutFlowTests(TestCase):
                     self.assertNotIn("WFConditionalActionString", p)
                     self.assertNotIn("WFNumberValue", p)
         self.assertEqual(literals, {"REQUEST_NOT_FOUND", "committed", "rejected", "failed", "needs_confirmation",
-                                    "review_in_web", "confirm", "supplement"})
+                                    "review_in_web", "confirm", "supplement", "processing"})
         self.assertTrue({"STATUS", "NEXT_ACTION", "NOTE", "CORRECTION_NOTE"} <= named_inputs)
 
     def test_condition_validator_rejects_native_type_and_operand_mismatches(self):
@@ -481,6 +482,17 @@ class ShortcutFlowTests(TestCase):
         self.assertFalse(flow.requests)
         self.assertEqual(flow.screenshots, 0)
 
+    def test_failed_upload_has_a_clear_terminal_message_and_does_not_reupload(self):
+        from app.services.capture_receipts import FAILED_EXPENSE
+        self.state.scenario = "failed"
+        flow = Simulator(self.workflow, self.state, answers=[""]).run()
+        self.assertEqual(flow.summaries, [FAILED_EXPENSE])
+        self.assertIn("未入账", FAILED_EXPENSE)
+        self.assertEqual(len(flow.requests), 1)
+        self.assertEqual(self.state.counts["transactions"], 0)
+        self.assertFalse(flow.files)
+        self.assertFalse(flow.menus)
+
     def test_unknown_response_is_not_shown_as_json_and_keeps_pending(self):
         def malformed(payload):
             return {"error": {"code": "unexpected", "details": "synthetic private details"}, "next_action": "done"}, False
@@ -489,6 +501,7 @@ class ShortcutFlowTests(TestCase):
         self.assertTrue(flow.files)
         self.assertFalse(flow.summaries)
         self.assertNotIn("synthetic private details", flow.menus[0][0])
+        self.assertIn("暂时无法确认", flow.menus[0][0])
 
     def test_real_http_lost_response_then_get_returns_receipt(self):
         server = mock_api.ThreadingHTTPServer(("127.0.0.1", 0), mock_api.Handler)

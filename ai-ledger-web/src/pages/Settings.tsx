@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { GeminiSettings } from "../components/GeminiMonitor";
 import {
   Plus,
   Smartphone,
@@ -646,6 +647,8 @@ export function SettingsPage({ onLogout }: { onLogout: () => Promise<void> }) {
                   </Field>
                 </ActionForm>
               )}
+              <hr />
+              <GeminiSettings />
               <hr />
               <h3>这台设备上的登录</h3>
               <p className="muted">

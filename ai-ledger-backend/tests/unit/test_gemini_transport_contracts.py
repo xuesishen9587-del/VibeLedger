@@ -68,6 +68,9 @@ class GeminiTransportContractTests(unittest.TestCase):
         )
 
     def test_all_gemini_defaults_use_35_flash_lite(self):
+        from unittest.mock import patch
+        from app.services.gemini_transport import configured_model
+
         modules = [
             balance_extractor,
             gemini_service,
@@ -77,7 +80,10 @@ class GeminiTransportContractTests(unittest.TestCase):
         combined = "\n".join(self._source(m) for m in modules)
 
         self.assertNotIn("gemini-2.5-flash", combined)
-        self.assertIn("gemini-3.5-flash-lite", combined)
+        with patch.dict("os.environ", {"GEMINI_MODEL": ""}):
+            self.assertEqual(configured_model(), "gemini-3.5-flash-lite")
+        self.assertIs(balance_extractor.configured_model, configured_model)
+        self.assertIs(statement_document.configured_model, configured_model)
 
     def test_transport_schemas_are_plain_json_schema_dicts(self):
         self.assertIsInstance(

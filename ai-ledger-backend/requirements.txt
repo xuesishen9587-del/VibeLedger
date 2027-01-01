@@ -10,3 +10,4 @@ pillow==12.3.0
 pypdf==6.18.1
 python-multipart==0.0.32
 pyjwt[crypto]==2.14.0
+tzdata==2026.6; sys_platform == "win32"

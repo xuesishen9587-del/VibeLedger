@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import uuid4
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from PIL import Image
 from app.auth.context import AuthContext
 from app.api.routes.expenses import get_capture_model
@@ -60,9 +60,13 @@ class TestS2CaptureDb(BaseDbTestCase):
         self.conn.commit()
         self.model = MockGeminiService(self.result())
         self.client.app.dependency_overrides[get_capture_model] = lambda: self.model
+        self.image = self._image(100)
+
+    @staticmethod
+    def _image(red):
         buffer = io.BytesIO()
-        Image.new("RGB", (3, 3), (100, 20, 30)).save(buffer, format="PNG")
-        self.image = base64.b64encode(buffer.getvalue()).decode()
+        Image.new("RGB", (3, 3), (red, 20, 30)).save(buffer, format="PNG")
+        return base64.b64encode(buffer.getvalue()).decode()
 
     def result(self, **kwargs):
         data = dict(occurred_on=date(2026, 1, 2), merchant="Cafe", original_amount=Decimal("28.50"),
@@ -576,6 +580,119 @@ class TestS2CaptureDb(BaseDbTestCase):
                 release.set()
             self.assertEqual(pending.result().status_code, 409)
         self.assertEqual(self.client.get(f"/api/v1/ingestion-requests/{draft['request_id']}").json()["draft"]["merchant"], "Newer")
+
+    def _model_response(self, **fields):
+        return MagicMock(text=self.result(**fields).model_dump_json(include={
+            "occurred_on", "merchant", "original_currency", "original_amount", "intent",
+            "category", "date_evidence", "payment_mode", "field_confidence",
+        }, exclude={"field_confidence": {"account"}}))
+
+    def test_ten_consecutive_v2_captures_recover_and_continue_after_busy_responses(self):
+        from google.genai.errors import ServerError
+        from app.services.gemini_service import GeminiService
+        self.model = GeminiService(api_key="test")
+        client = MagicMock()
+        replies = []
+        for number in range(1, 11):
+            if number == 5:
+                replies.extend(ServerError(503, {}) for _ in range(2))
+            if number == 8:
+                replies.extend(ServerError(503, {}) for _ in range(3))
+                continue
+            replies.append(self._model_response(merchant=f"Store {number}", original_amount=Decimal(number)))
+        client.models.generate_content.side_effect = replies
+        with patch("google.genai.Client", return_value=client), patch("app.services.gemini_transport.time.sleep"):
+            for number in range(1, 11):
+                key = str(uuid4())
+                # Identical images would correctly trigger duplicate review.
+                image = {"mime_type": "image/png", "base64": self._image(number)}
+                receipt = self.capture(key, image=image, client_version="expense-shortcut-v2-review").json()
+                self.assertEqual(receipt["status"], "failed" if number == 8 else "committed", f"capture {number}")
+                if number == 8:
+                    self.assertIn("未入账", receipt["display_summary"])
+                else:
+                    self.assertIn(f"Store {number}", receipt["display_summary"])
+                self.assertEqual(self.client.get(f"/api/v1/ingestion-requests/by-key/{key}").json()["status"],
+                                 receipt["status"])
+        self.assertEqual(client.models.generate_content.call_count, 14)
+        self.assertEqual(repo.rows(self.conn, "SELECT count(*) n FROM transactions")[0]["n"], 9)
+
+    def test_same_key_during_backoff_recovers_once_without_a_second_capture(self):
+        from google.genai.errors import ServerError
+        from app.services.gemini_service import GeminiService
+        self.model = GeminiService(api_key="test")
+        client = MagicMock()
+        client.models.generate_content.side_effect = [ServerError(503, {}), self._model_response()]
+        key = str(uuid4())
+        during = []
+
+        def check_pending(_delay):
+            during.append(self.capture(key).json()["status"])
+
+        with patch("google.genai.Client", return_value=client), patch(
+                "app.services.gemini_transport.time.sleep", side_effect=check_pending):
+            saved = self.capture(key).json()
+        self.assertEqual(during, ["processing"])
+        self.assertEqual(saved["status"], "committed")
+        self.assertEqual(client.models.generate_content.call_count, 2)
+        self.assertEqual(self.capture(key).json(), saved)
+        self.assertEqual(repo.rows(self.conn, "SELECT count(*) n FROM transactions")[0]["n"], 1)
+        self.assertEqual(repo.rows(self.conn, "SELECT count(*) n FROM audit_events WHERE entity_type='transaction'")[0]["n"], 1)
+
+    def test_cancel_during_backoff_prevents_another_upload(self):
+        from google.genai.errors import ServerError
+        from app.services.gemini_service import GeminiService
+        self.model = GeminiService(api_key="test")
+        client = MagicMock()
+        client.models.generate_content.side_effect = ServerError(503, {})
+        key = str(uuid4())
+        def cancel(_delay):
+            self.client.post(f"/api/v1/ingestion-requests/by-key/{key}/cancel")
+        with patch("google.genai.Client", return_value=client), patch(
+                "app.services.gemini_transport.time.sleep", side_effect=cancel):
+            response = self.capture(key)
+        self.assertEqual(response.json()["status"], "rejected")
+        self.assertEqual(client.models.generate_content.call_count, 1)
+        self.assertEqual(repo.rows(self.conn, "SELECT count(*) n FROM transactions")[0]["n"], 0)
+
+    def test_concurrent_draft_edit_stops_revision_backoff(self):
+        from google.genai.errors import ServerError
+        from app.services.gemini_service import GeminiService
+        draft = self.draft()
+        identity = draft["request_id"]
+        self.model = GeminiService(api_key="test")
+        client = MagicMock()
+        client.models.generate_content.side_effect = ServerError(503, {})
+        def modify(_delay):
+            self.edit(identity, expected_version=draft["row_version"], merchant="Newer")
+        path = f"/api/v1/ingestion-requests/{identity}"
+        with patch("google.genai.Client", return_value=client), patch(
+                "app.services.gemini_transport.time.sleep", side_effect=modify):
+            response = self.client.post(path + "/revise", json={"correction_note": "original"})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(client.models.generate_content.call_count, 1)
+        self.assertEqual(self.client.get(path).json()["draft"]["merchant"], "Newer")
+
+    def test_v2_busy_exhaustion_is_a_durable_visible_failure(self):
+        from google.genai.errors import ServerError
+        from app.services.gemini_service import GeminiService
+        self.model = GeminiService(api_key="test")
+        client = MagicMock()
+        client.models.generate_content.side_effect = ServerError(503, {})
+        key = str(uuid4())
+        with patch("google.genai.Client", return_value=client), patch("app.services.gemini_transport.time.sleep"):
+            response = self.capture(key, client_version="expense-shortcut-v2-review")
+            self.assertEqual(response.status_code, 200)
+            failed = response.json()
+            self.assertEqual((failed["status"], failed["next_action"]), ("failed", "done"))
+            self.assertIn("未入账", failed["display_summary"])
+            self.assertFalse(failed["error"]["retryable"])
+            self.assertEqual(self.capture(key, client_version="expense-shortcut-v2-review").json(), failed)
+            by_key = "/api/v1/ingestion-requests/by-key/" + key
+            self.assertEqual(self.client.get(by_key).json()["status"], "failed")
+            self.assertEqual(self.client.post(by_key + "/cancel").json()["status"], "failed")
+        self.assertEqual(client.models.generate_content.call_count, 3)
+        self.assertEqual(repo.rows(self.conn, "SELECT count(*) n FROM transactions")[0]["n"], 0)
 
     def test_real_gemini_service_failure_logs_receipt_and_preserves_public_recovery(self):
         from google.genai.errors import ClientError

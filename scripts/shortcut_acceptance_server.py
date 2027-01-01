@@ -16,7 +16,7 @@ from threading import RLock
 from uuid import uuid4
 
 TEST_TOKEN = "vibeledger-local-acceptance-only"
-SCENARIOS = ("auto", "missing", "revise", "installment", "lost_response", "processing")
+SCENARIOS = ("auto", "missing", "revise", "installment", "lost_response", "processing", "failed")
 spec = importlib.util.spec_from_file_location("expense_review", Path(__file__).resolve().parents[1] /
     "ai-ledger-backend/app/services/expense_review.py")
 review = importlib.util.module_from_spec(spec)
@@ -38,6 +38,10 @@ class State:
             return {"status": "processing", "request_id": row["id"], "row_version": row["version"],
                     "display_summary": "识别正在处理中，请保留本次请求，稍后运行以恢复。",
                     "confirmation_ready": False, "next_action": "recover", "supplement_prompt": ""}
+        if row["status"] == "failed":
+            return {"status": "failed", "request_id": row["id"], "row_version": row["version"],
+                    "display_summary": "识别未完成，本次未入账。请稍后重新截图记账。",
+                    **review.terminal_fields()}
         return {"status": row["status"], "request_id": row["id"], "row_version": row["version"],
                 "display_summary": review.summary(row["draft"], saved=True) if row["status"] == "committed" else "已取消本次记账。",
                 **review.terminal_fields()}
@@ -67,8 +71,8 @@ class State:
             elif self.scenario == "installment":
                 status = "needs_confirmation"
                 draft.update(payment_mode="installment", total_periods=12, confirmation_ready=False)
-            elif self.scenario == "processing":
-                status = "processing"
+            elif self.scenario in ("processing", "failed"):
+                status = self.scenario
             row = {"id": str(uuid4()), "version": 1, "draft": draft, "status": status, "hash": digest}
             self.receipts[key] = row
             self.counts["transactions"] += status == "committed"

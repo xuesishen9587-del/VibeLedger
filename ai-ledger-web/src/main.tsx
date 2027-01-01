@@ -20,6 +20,7 @@ import { ApiError } from "./lib/errors";
 import { AppContext, navigate, useResource } from "./lib/context";
 import { Button, Field, ErrorBox, Loading, ActionForm } from "./components/ui";
 import { Recovery } from "./components/Recovery";
+import { GeminiMonitor } from "./components/GeminiMonitor";
 import { ScheduleCatchUp } from "./components/ScheduleCatchUp";
 const Home = lazy(() =>
   import("./pages/Home").then((m) => ({ default: m.Home })),
@@ -254,21 +255,23 @@ function Shell({
           <main className="page" id="main-content">
             <ErrorBox error={error} retry={refresh} />
             <Recovery />
-            <Suspense fallback={<Loading />}>
-              {route.startsWith("/statement") ? (
-                <StatementPage identity={route.split("/")[2]} />
-              ) : route.startsWith("/spending") ? (
-                <ScheduleCatchUp key="spending"><SpendingPage /></ScheduleCatchUp>
-              ) : route.startsWith("/wealth") ? (
-                <WealthPage />
-              ) : route.startsWith("/review") ? (
-                <ScheduleCatchUp key="review"><ReviewPage identity={route.split("/")[2]} /></ScheduleCatchUp>
-              ) : route.startsWith("/settings") ? (
-                <SettingsPage onLogout={logout} />
-              ) : (
-                <Home />
-              )}
-            </Suspense>
+            <GeminiMonitor>
+              <Suspense fallback={<Loading />}>
+                {route.startsWith("/statement") ? (
+                  <StatementPage identity={route.split("/")[2]} />
+                ) : route.startsWith("/spending") ? (
+                  <ScheduleCatchUp key="spending"><SpendingPage /></ScheduleCatchUp>
+                ) : route.startsWith("/wealth") ? (
+                  <WealthPage />
+                ) : route.startsWith("/review") ? (
+                  <ScheduleCatchUp key="review"><ReviewPage identity={route.split("/")[2]} /></ScheduleCatchUp>
+                ) : route.startsWith("/settings") ? (
+                  <SettingsPage onLogout={logout} />
+                ) : (
+                  <Home />
+                )}
+              </Suspense>
+            </GeminiMonitor>
           </main>
           <footer className="page-footer">
             <span>VibeLedger</span>

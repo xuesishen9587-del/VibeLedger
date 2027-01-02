@@ -4,11 +4,12 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
-from app.api.deps import get_db_connection, get_auth_context, require_idempotency_key
+from app.api.deps import get_db_connection, get_auth_context, require_browser_auth, require_idempotency_key
 from app.domain.spending import fail
 from app.domain.expense_content import command_payload
 from app.repositories import spending as repo
 from app.services import spending_service as service
+from app.services import statement_matching
 from app.services.reference_fx_service import FrankfurterFxProvider
 
 router = APIRouter(prefix="/api/v1/transactions", tags=["Spending"])
@@ -86,6 +87,19 @@ def create_transaction(payload: CreateTransactionRequest, key=Depends(require_id
     actor=Depends(get_auth_context), conn=Depends(get_db_connection), provider=Depends(get_fx_provider)):
     result, code = service.command(conn, actor, key, "create", command_payload(payload), provider=provider)
     return JSONResponse(result, status_code=code)
+
+@router.post("/statement-matches/preview")
+def preview_statement_matches(payload: statement_matching.Preview, actor=Depends(require_browser_auth),
+                              conn=Depends(get_db_connection)):
+    return statement_matching.preview(conn,actor,payload)
+
+
+@router.post("/statement-matches/apply")
+def apply_statement_matches(payload: statement_matching.Batch, key=Depends(require_idempotency_key),
+                            actor=Depends(require_browser_auth), conn=Depends(get_db_connection)):
+    result, code = statement_matching.apply(conn,actor,key,payload)
+    return JSONResponse(result,status_code=code)
+
 
 @router.get("/{transaction_id}")
 def get_transaction(transaction_id: UUID, actor=Depends(get_auth_context), conn=Depends(get_db_connection)):

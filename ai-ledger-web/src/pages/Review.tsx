@@ -4,6 +4,7 @@ import {
   contentSource,
 } from "../components/ExpenseLabel";
 import { useState } from "react";
+import { StatementMatches } from "../components/StatementMatches";
 import {
   Inbox,
   FileText,
@@ -665,6 +666,10 @@ export function ReviewPage({ identity }: { identity?: string }) {
             </button>
           ))}
         </div>
+        {tab==="transaction" && <div className="statement-rematch-bar">
+          <span>账单已经入账。可按商户一次处理多笔，消费用途选填。</span>
+          <StatementMatches/>
+        </div>}
         <ErrorBox error={active.error || summary.error} retry={active.reload} />
         {active.loading ? (
           <Loading />
@@ -723,7 +728,7 @@ export function ReviewPage({ identity }: { identity?: string }) {
                 >
                   <Inbox />
                   <div>
-                    <ExpenseLabel row={t} />
+                    {!t.expense_content && t.merchant ? <strong>{t.merchant}</strong> : <ExpenseLabel row={t} />}
                     <span>{money(t.original_amount, t.original_currency)}</span>
                     <small>
                       {[

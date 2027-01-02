@@ -186,6 +186,12 @@ def render(client,review_only=False):
                     amount=st.text_input("原币金额",row.get("original_amount") or "",key=prefix+"amount")
                     currency=st.text_input("币种",row.get("original_currency") or "",key=prefix+"currency")
                     day=st.date_input("实际交易日期",date.fromisoformat(row["occurred_on"]) if row.get("occurred_on") else None,key=prefix+"day")
+                    outside = False
+                    if row.get("posted_on"):
+                        st.caption("银行入账日 "+row["posted_on"]+" · 按实际交易日统计")
+                    elif day and start and end and not start <= day <= end:
+                        outside=st.checkbox("我已核对这笔跨期交易属于本期",
+                            value=bool(row.get("confirm_outside_period")),key=f"{prefix}outside_{start}_{end}_{day}")
                     types={None:"待确认","expense":"消费","refund":"退款","cash_income":"收入"}
                     kind=st.selectbox("性质",list(types),index=list(types).index(row.get("transaction_type")),format_func=types.get,key=prefix+"kind")
                     scope="income" if kind=="cash_income" else "expense"
@@ -207,6 +213,8 @@ def render(client,review_only=False):
                         "occurred_on":str(day) if day else None,"transaction_type":kind,"remarks":note or None,"reason":reason or None,
                         "transaction_id":target or None,"expected_transaction_version":version if target else None,
                         "schedule_id":schedule or None,"period_no":period if schedule else None,"expected_schedule_version":schedule_version if schedule else None}
+                    if outside and (str(day),str(start),str(end)) == (row.get("occurred_on"),draft["period_start"],draft["period_end"]):
+                        edited["confirm_outside_period"]=True
                     if (content or None)!=row.get("expense_content"):
                         edited["expense_content"]=content or None
                     if (merchant or None)!=row.get("merchant"):

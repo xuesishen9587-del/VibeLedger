@@ -1,4 +1,5 @@
 import { expenseTitle } from "../components/ExpenseLabel";
+import { StatementMatches } from "../components/StatementMatches";
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import {
   FileUp,
@@ -344,6 +345,7 @@ function Nature({
   inline?: boolean;
 }) {
   const { categories } = useApp();
+  if (row.cashback && row.action !== "skip") return <span>信用卡返现</span>;
   const dine = categories.find(
     (c) =>
       c.category_type === "expense" &&
@@ -468,9 +470,26 @@ function StatementDetail({
       )}
       <fieldset disabled={busy}>
         <p className="muted">
-          {day(row.occurred_on)} ·{" "}
+          交易日 {day(row.occurred_on)}{" "}
+          {row.posted_on && <> · 银行入账日 {day(row.posted_on)}</>} ·{" "}
           {money(row.original_amount, row.original_currency || "CNY")}
         </p>
+        {!row.posted_on &&
+          (row.confirm_outside_period ||
+            warnings.some(
+              (w) => w.code === "STATEMENT_DATE_OUTSIDE_PERIOD",
+            )) && (
+            <label className="check notice">
+              <input
+                type="checkbox"
+                checked={!!row.confirm_outside_period}
+                onChange={(e) =>
+                  onChange({ confirm_outside_period: e.target.checked })
+                }
+              />
+              我已核对原始账单，这笔跨期交易属于本期，保留实际交易日
+            </label>
+          )}
         <Field label="怎样处理这笔？">
           <select
             value={row.action}
@@ -872,6 +891,9 @@ export function StatementWorkspace({
           ? {
               ...r,
               ...change,
+              ...("occurred_on" in change && r.confirm_outside_period
+                ? { confirm_outside_period: false }
+                : {}),
               ...(r.aa &&
               !("aa" in change) &&
               "category_id" in change &&
@@ -1104,7 +1126,15 @@ export function StatementWorkspace({
             aria-label="账单开始日期"
             value={draft.period_start || ""}
             onChange={(e) =>
-              setDraft({ ...draft, period_start: e.target.value })
+              setDraft({
+                ...draft,
+                period_start: e.target.value,
+                lines: draft.lines.map((r) =>
+                  r.confirm_outside_period
+                    ? { ...r, confirm_outside_period: false }
+                    : r,
+                ),
+              })
             }
           />
           <span>至</span>
@@ -1112,19 +1142,40 @@ export function StatementWorkspace({
             type="date"
             aria-label="账单结束日期"
             value={draft.period_end || ""}
-            onChange={(e) => setDraft({ ...draft, period_end: e.target.value })}
+            onChange={(e) =>
+              setDraft({
+                ...draft,
+                period_end: e.target.value,
+                lines: draft.lines.map((r) =>
+                  r.confirm_outside_period
+                    ? { ...r, confirm_outside_period: false }
+                    : r,
+                ),
+              })
+            }
           />
         </div>
       </div>
+      {draft.lines.some((r) => r.posted_on) && (
+        <p className="muted small">
+          按银行入账日核对账期，按交易日统计月度收支。两者跨月时也保留实际交易日。
+        </p>
+      )}
       <div className="statement-summary">
         <div>
           <strong>{summary.purchases}</strong>
           <span>笔消费</span>
         </div>
         <div>
-          <strong>{summary.refunds}</strong>
+          <strong>{summary.refunds - summary.cashback}</strong>
           <span>笔退款 / AA 收回</span>
         </div>
+        {summary.cashback > 0 && (
+          <div>
+            <strong>{summary.cashback}</strong>
+            <span>笔信用卡返现</span>
+          </div>
+        )}
         <div>
           <strong>{summary.incomes}</strong>
           <span>笔收入</span>
@@ -1300,6 +1351,36 @@ export function StatementWorkspace({
               {batch ? "取消批量修改" : "批量修改"}
             </button>
           </div>
+          <StatementMatches
+            disabled={busy}
+            local={{
+              draft,
+              receipt,
+              confirmed: confirmedCategories,
+              onApply(edits) {
+                const byId = new Map(edits.map((e) => [e.id, e]));
+                setDraft((d) => ({
+                  ...d,
+                  lines: d.lines.map((r) => {
+                    const edit = byId.get(r.row_id);
+                    if (!edit) return r;
+                    return {
+                      ...r,
+                      category_id: edit.category_id,
+                      category_uncertain: false,
+                      ...(edit.expense_content && !r.expense_content
+                        ? { expense_content: edit.expense_content }
+                        : {}),
+                    };
+                  }),
+                }));
+                setConfirmedCategories(
+                  (old) => new Set([...old, ...byId.keys()]),
+                );
+                setBatch(null);
+              },
+            }}
+          />
           <label className="search">
             <Search size={15} />
             <input
@@ -1396,7 +1477,7 @@ export function StatementWorkspace({
                       "#"
                     )}
                   </th>
-                  <th>日期</th>
+                  <th>交易日</th>
                   <th>内容 / 商户或对方</th>
                   <th>性质</th>
                   <th>分类</th>
@@ -1441,18 +1522,36 @@ export function StatementWorkspace({
                           update(r.row_id, { occurred_on: e.target.value })
                         }
                       />
-                    </td>
-                    <td className="statement-description">
-                      {r.direction && (
-                        <small className="statement-direction">
-                          {r.direction === "in" ? "转入 +" : "转出 −"}
+                      {r.posted_on && (
+                        <small className="posted-day">
+                          入账 {day(r.posted_on)}
                         </small>
                       )}
+                    </td>
+                    <td className="statement-description">
+                      {r.direction &&
+                        (r.aa_contact ||
+                          r.cashback ||
+                          r.matched_purchase ||
+                          r.kind !== "expense" ||
+                          r.match_reason === "confirmed") && (
+                          <small className="statement-direction">
+                            {r.cashback
+                              ? "信用卡返现"
+                              : r.matched_purchase
+                                ? `退款 · 对应第 ${r.matched_purchase} 笔`
+                                : r.direction === "in"
+                                  ? "入账 +"
+                                  : "扣款 −"}
+                            {r.match_reason === "confirmed" &&
+                              " · 已按历史分类"}
+                          </small>
+                        )}
                       <input
                         aria-label={`第 ${r.row_no} 笔消费内容`}
                         value={r.expense_content || ""}
                         maxLength={160}
-                        placeholder="用途待补充"
+                        placeholder="用途选填"
                         onChange={(e) =>
                           update(r.row_id, {
                             expense_content: e.target.value || null,

@@ -9,6 +9,7 @@ import {
   House,
   Wallet,
   ChartNoAxesCombined,
+  ChartPie,
   Inbox,
   Settings,
   Heart,
@@ -28,6 +29,7 @@ const Home = lazy(() =>
 const SpendingPage = lazy(() =>
   import("./pages/Spending").then((m) => ({ default: m.SpendingPage })),
 );
+const AnalysisPage = lazy(() => import("./pages/Analysis"));
 const WealthPage = lazy(() =>
   import("./pages/Wealth").then((m) => ({ default: m.WealthPage })),
 );
@@ -263,7 +265,9 @@ function Shell({
                 ) : route.startsWith("/statement") ? (
                   <StatementPage identity={route.split("/")[2]} />
                 ) : route.startsWith("/spending") ? (
-                  <ScheduleCatchUp key="spending"><SpendingPage /></ScheduleCatchUp>
+                  <ScheduleCatchUp key="spending"><SpendingPage key={route.startsWith("/spending/filter/") ? route : "spending"} /></ScheduleCatchUp>
+                ) : route.startsWith("/analysis") ? (
+                  <AnalysisPage route={route} />
                 ) : route.startsWith("/wealth") ? (
                   <WealthPage />
                 ) : route.startsWith("/review") ? (
@@ -310,6 +314,7 @@ function Navigation({ route }: { route: string }) {
       {[
         ["/home", "总览", House],
         ["/spending", "收支明细", Wallet],
+        ["/analysis", "收支分析", ChartPie],
         ["/wealth", "家庭财富", ChartNoAxesCombined],
         ["/review", "待处理", Inbox],
         ["/settings", "设置", Settings],

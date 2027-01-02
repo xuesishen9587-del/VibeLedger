@@ -170,6 +170,14 @@ test("browser → same-origin proxy → JWT-protected API → PostgreSQL writes 
   await expect(summary).toContainText("1,254.66");
   await page.getByLabel("收支筛选").selectOption("cash_income");
   await expect(page.locator(".ledger-table tbody tr")).toHaveCount(2);
+  await page.getByRole("link", {name:"收支分析"}).click();
+  const metrics = page.getByLabel("所选月份收支");
+  await expect(metrics).toContainText("1,254.66");
+  await expect(metrics).toContainText("517.30");
+  await expect(metrics).toContainText("737.36");
+  await expect(page.locator(".vl-trend circle")).toHaveCount(3);
+  await expect(page.locator(".vl-groups")).toContainText("100.0%");
+  expect(await list()).toHaveLength(45);
   const after = await (await request.get("/api/v1/reports/wealth", { headers })).json();
   expect(after.net_worth).toBe("1000.00");
   expect(faults).toEqual([]);

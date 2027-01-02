@@ -1,6 +1,7 @@
 export type Page<T> = { items: T[]; next_cursor: string | null };
 export type HouseholdMember = {
   user_id: string;
+  is_current?: boolean;
   display_name: string;
   status: "active" | "disabled";
 };
@@ -84,7 +85,12 @@ export type StatementLine = {
   occurred_on: string | null;
   original_amount: string | null;
   original_currency: string | null;
-  transaction_type: "expense" | "refund" | null;
+  transaction_type: "expense" | "refund" | "cash_income" | null;
+  direction?: "in" | "out";
+  aa_contact?: string;
+  aa_default?: boolean;
+  remember_aa?: boolean | null;
+  aa?: boolean;
   category_id: string | null;
   category_uncertain: boolean;
   merchant: string | null;

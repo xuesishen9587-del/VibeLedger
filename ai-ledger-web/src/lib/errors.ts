@@ -4,11 +4,14 @@ const messages: Record<string, string> = {
   BACKEND_UNAVAILABLE: "暂时连不上账本，请稍后重试。",
   NETWORK: "网络中断，保存结果还不确定。请先查询或重试原操作。",
   INVALID_REQUEST: "请检查填写的内容后再试。",
+  DBS_STATEMENT_MISMATCH:
+    "DBS 新币明细未能与账单日期、跨页余额或收支汇总核对一致。请使用完整的原始月结单。",
   INVALID_AMOUNT: "请填写大于零的金额，并检查小数位。",
   INVALID_CURRENCY: "请选择支持的币种。",
   INCOME_ALREADY_RECORDED: "本月已有收入，请重新加载后核对。",
   INCOME_CATEGORY_REQUIRED: "请在设置中启用并选择收入分类。",
-  CAPTURE_CONFLICT_INTENT: "收支性质有冲突，请核对。家庭内部转账和还款不计收入。",
+  CAPTURE_CONFLICT_INTENT:
+    "收支性质有冲突，请核对。家庭内部转账和还款不计收入。",
   INVALID_DATE: "请检查日期，不能晚于今天。",
   UNCERTAIN_DATE: "请核对截图上的交易日期。",
   UNCERTAIN_AMOUNT: "请核对实际支付金额。",
@@ -28,7 +31,8 @@ const messages: Record<string, string> = {
   STATEMENT_DATE_OUTSIDE_PERIOD: "交易日期不在账单期间内，请核对。",
   POSSIBLE_DUPLICATE: "可能已经记过，请核对已有记录。",
   CAPTURE_CONFLICT_ACCOUNT: "支付账户信息有冲突，请核对实际扣款账户。",
-  CAPTURE_CONFLICT_CATEGORY: "备注或以往纠正中有多个分类，请核对这笔消费的用途。",
+  CAPTURE_CONFLICT_CATEGORY:
+    "备注或以往纠正中有多个分类，请核对这笔消费的用途。",
   CAPTURE_CONFLICT_AMOUNT: "备注和截图金额不一致，请核对实际付款金额。",
   CAPTURE_CONFLICT_CURRENCY: "备注和截图币种不一致，请核对原币。",
   CAPTURE_CONFLICT_DATE: "备注和截图日期不一致，请核对消费日期。",

@@ -9,9 +9,10 @@ import pypdf
 from app.domain.statement_import import StatementDocumentExtraction
 from app.domain.spending import fail
 from app.services.gemini_transport import configured_model
+from app.services.dbs_statement import extract_multiplier
 
 MAX_BYTES=20*1024*1024
-PARSER_VERSION="simplified-statement-v3-content"
+PARSER_VERSION="simplified-statement-v4-dbs"
 
 
 _STATEMENT_TRANSPORT_SCHEMA = {
@@ -245,6 +246,9 @@ class StatementDocumentParser:
             page_count=len(reader.pages)
             if not 1<=page_count<=50:
                 fail("STATEMENT_LIMIT_EXCEEDED","Statements must contain between 1 and 50 pages.")
+            structured = extract_multiplier(reader, account)
+            if structured is not None:
+                return structured
             writer=pypdf.PdfWriter()
             for page in reader.pages:
                 writer.add_page(page)
@@ -280,7 +284,9 @@ bank/merchant references as provider_reference. References are not unique transa
 IDs: preserve EVERY separate statement row, including repeated references with
 different amounts and identical-looking purchases. Never merge rows or append
 suffixes to merchant names. Never guess dates, account identity or missing lines. Fees are expenses; transfers, repayments, opening balances and
-trades are not spending. Return processed page numbers, expected line count and
+trades are not spending. Salary/payroll credits and earned bank interest are kind income.
+Use the matching income category (Salary or Interest). Do not classify peer transfers
+or reimbursements as income. Return processed page numbers, expected line count and
 honest completeness.
 Extract optional expense_content (up to 160 characters) separately from merchant, from actual
 product/order items or service descriptions in that row only. Never infer from merchant or category.
@@ -299,7 +305,7 @@ Closing balance must be as of its own visible date, with full
 account scope. A credit monthly bill is not total debt. Never infer capital flows.
 """
         context={"account":{k:account.get(k) for k in ("id","name","currency","account_type","balance_scope","aliases")},
-                 "categories":[{k:c.get(k) for k in ("name","description")} for c in categories]}
+                 "categories":[{k:c.get(k) for k in ("name","description","category_type")} for c in categories]}
         with genai.Client(api_key=os.environ.get("GEMINI_API_KEY"),http_options=types.HttpOptions(timeout=timeout*1000,retry_options=types.HttpRetryOptions(attempts=1))) as client:
             response=client.models.generate_content(model=configured_model(),
                 contents=[types.Part.from_bytes(data=document,mime_type="application/pdf"),json.dumps(context,default=str)],

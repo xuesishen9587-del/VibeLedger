@@ -1080,6 +1080,7 @@ dialog::backdrop {
 }
 .statement-summary {
   display: flex;
+  flex-wrap: wrap;
   gap: 26px;
   background: #eef2e7;
   border: 1px solid #e0e7d9;
@@ -1151,8 +1152,19 @@ dialog::backdrop {
   width: auto;
 }
 .statement-table th:nth-child(4) {
-  width: 83px;
+  width: 98px;
 }
+.batch-edit {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:10px;
+  background:#f4f7f1;
+  padding:10px 14px;
+  font-size:13px;
+}
+.batch-edit select { width:auto; max-width:100%; }
+.statement-table .row-number input[type=checkbox] { width:16px; height:16px; min-height:16px; }
 .statement-table th:nth-child(5) {
   width: 110px;
 }
@@ -1321,6 +1333,54 @@ dialog::backdrop {
   min-width: 0;
   width: min(100%, 360px);
 }
+.wealth-scopes, .statement-workspace .tabs {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.wealth-scopes button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.wealth-owner-filter .wealth-mobile-filter {
+  display: none;
+}
+@media (max-width: 760px) {
+  .wealth-owner-filter .wealth-mobile-filter { display: grid; }
+  .wealth-owner-filter .wealth-scopes { display: none; }
+}
+.wealth-reminders, .contact-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.wealth-reminders {
+  margin: 12px 0;
+  color: #87551f;
+  font-size: 13px;
+}
+.wealth-reminders button, .contact-list label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  font-size: 13px;
+  color: inherit;
+  background: #fbf6ec;
+  border: 1px solid #ebddc5;
+  padding: 7px 10px;
+  border-radius: 9px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.aa-contacts { margin-bottom: 16px; }
+.aa-contacts summary { font-weight: 650; cursor: pointer; }
+.contact-list label { background:white; border-color:#dfe5da; }
+.contact-list label:has(:checked) { background:#edf5e9; color:#355a3d; }
+.contact-list input { width:16px; min-height:16px; accent-color:#476848; }
+.statement-direction { font-weight: 600; color: #486b54; }
 .wealth-owner-filter select {
   width: 100%;
   min-width: 0;

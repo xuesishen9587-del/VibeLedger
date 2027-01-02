@@ -155,7 +155,6 @@ def render(client,review_only=False):
                         st.error(str(exc))
     page=client.request("GET","/api/v1/ingestion-requests",params={"limit":50,"request_kind":"statement","cursor":st.session_state.get("statement_cursor")})
     categories=client.request("GET","/api/v1/categories",params={"status":"active"})["items"]
-    category_names={None:"请选择分类",**{c["id"]:c["name"] for c in categories if c["category_type"]=="expense"}}
     for item in page["items"]:
         draft=item["draft"]
         if "lines" not in draft:
@@ -187,8 +186,11 @@ def render(client,review_only=False):
                     amount=st.text_input("原币金额",row.get("original_amount") or "",key=prefix+"amount")
                     currency=st.text_input("币种",row.get("original_currency") or "",key=prefix+"currency")
                     day=st.date_input("实际交易日期",date.fromisoformat(row["occurred_on"]) if row.get("occurred_on") else None,key=prefix+"day")
-                    kind=st.selectbox("性质",[None,"expense","refund"],index=[None,"expense","refund"].index(row.get("transaction_type")),key=prefix+"kind")
-                    category=st.selectbox("支出分类",list(category_names),index=list(category_names).index(row["category_id"]) if row.get("category_id") in category_names else 0,
+                    types={None:"待确认","expense":"消费","refund":"退款","cash_income":"收入"}
+                    kind=st.selectbox("性质",list(types),index=list(types).index(row.get("transaction_type")),format_func=types.get,key=prefix+"kind")
+                    scope="income" if kind=="cash_income" else "expense"
+                    category_names={None:"请选择分类",**{c["id"]:c["name"] for c in categories if c["category_type"]==scope}}
+                    category=st.selectbox("收入分类" if scope=="income" else "支出分类",list(category_names),index=list(category_names).index(row["category_id"]) if row.get("category_id") in category_names else 0,
                         format_func=category_names.get,key=prefix+"category")
                     content=st.text_input("消费内容",row.get("expense_content") or "",max_chars=160,key=prefix+"content")
                     merchant=st.text_input("商户",row.get("merchant") or "",max_chars=240,key=prefix+"merchant")

@@ -1070,6 +1070,10 @@
             "title": "Display Name",
             "type": "string"
           },
+          "is_current": {
+            "title": "Is Current",
+            "type": "boolean"
+          },
           "status": {
             "enum": [
               "active",
@@ -1087,7 +1091,8 @@
         "required": [
           "user_id",
           "display_name",
-          "status"
+          "status",
+          "is_current"
         ],
         "title": "HouseholdMember",
         "type": "object"
@@ -2758,6 +2763,11 @@
       "StatementLineEdit": {
         "additionalProperties": false,
         "properties": {
+          "aa": {
+            "default": false,
+            "title": "Aa",
+            "type": "boolean"
+          },
           "action": {
             "enum": [
               "create",
@@ -2905,6 +2915,17 @@
             ],
             "title": "Remarks"
           },
+          "remember_aa": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remember Aa"
+          },
           "row_id": {
             "format": "uuid",
             "title": "Row Id",
@@ -2939,7 +2960,8 @@
               {
                 "enum": [
                   "expense",
-                  "refund"
+                  "refund",
+                  "cash_income"
                 ],
                 "type": "string"
               },

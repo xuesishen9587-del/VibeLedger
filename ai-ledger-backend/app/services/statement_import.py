@@ -78,13 +78,32 @@ def validate_balance(conn,actor,balance):
     return target
 
 
+def remembered_contacts(conn, household, account_id):
+    # Only explicit preferences from successfully committed previews count. In particular,
+    # an abandoned edit, a merchant correction or an inferred category cannot teach a rule.
+    rows = repo.rows(conn, """
+        SELECT DISTINCT ON (item->>'aa_contact') item->>'aa_contact' AS contact,
+               item->'remember_aa' AS enabled
+        FROM ingestion_requests r CROSS JOIN LATERAL jsonb_array_elements(r.draft_payload->'lines') item
+        WHERE r.household_id=%s AND r.statement_account_id=%s AND r.request_kind='statement'
+          AND r.status='committed' AND item->>'aa_contact' IS NOT NULL
+          AND item->>'remember_aa' IS NOT NULL
+        ORDER BY item->>'aa_contact', r.committed_at DESC, r.id DESC
+        """, (household, account_id))
+    return {r["contact"] for r in rows if r["enabled"] is True}
+
+
 def prepare(conn,actor,row,data,account,categories,head,namespace=None):
     page_count=data["actual_page_count"]
     extraction=StatementExtraction.model_validate({k:v for k,v in data.items() if k!="actual_page_count"}).model_dump(mode="json")
     selected=match(extraction["account_hint"],[account])
     identity_ok=bool(selected and extraction["account_currency"]==account["currency"] and extraction["account_confidence"]>=.85)
     partial=not extraction["complete"] or set(extraction["processed_pages"])!=set(range(1,page_count+1)) or extraction["expected_line_count"]!=len(extraction["lines"])
-    fallback=next(c for c in categories if c["is_fallback"])
+    expenses=[c for c in categories if c.get("category_type","expense")=="expense"]
+    incomes=[c for c in categories if c.get("category_type")=="income"]
+    fallback=next(c for c in expenses if c["is_fallback"])
+    contacts = (remembered_contacts(conn, actor.household_id, account["id"])
+                if any(item.get("aa_contact") for item in extraction["lines"]) else set())
     lines=[]
     for number,extracted in enumerate(extraction["lines"],1):
         # Document hash reserves one receipt; each row occurrence retains its own
@@ -94,18 +113,35 @@ def prepare(conn,actor,row,data,account,categories,head,namespace=None):
             extracted["provider_id_namespace"]=namespace
         repo.rows(conn,"INSERT INTO statement_lines(id,household_id,request_id,account_id,row_no,extracted_payload) VALUES(%s,%s,%s,%s,%s,%s::jsonb) RETURNING id",
             (identity,actor.household_id,row["id"],account["id"],number,json.dumps(extracted)))
-        category=match(extracted["category"],categories)
+        income = extracted["kind"] == "income"
+        category=match(extracted["category"],incomes if income else expenses)
         uncertain=category is None or extracted["confidence"]["category"]<.85
-        category=fallback if uncertain else category
-        excluded=extracted["kind"] in ("transfer","repayment","income","opening_balance","investment_trade")
+        category=(None if income else fallback) if uncertain else category
+        excluded=extracted["kind"] in ("transfer","repayment","opening_balance","investment_trade")
         line={**extracted_content(extracted, source="statement"), "row_id":str(identity),"row_no":number,"action":"skip" if excluded else "create",
             "occurred_on":extracted["occurred_on"],"original_amount":statement_amount(extracted["amount"],extracted["kind"]),"original_currency":extracted["currency"],
             "merchant":extracted["merchant"],"transaction_type":"refund" if extracted["kind"]=="refund" else "expense" if extracted["kind"] in ("expense","fee") else None,
-            "category_id":str(category["id"]),"category_uncertain":uncertain,
+            "category_id":str(category["id"]) if category else None,"category_uncertain":uncertain,
             "kind":extracted["kind"],
             "remarks":("账单退款"+(" · "+extracted["merchant"] if extracted["merchant"] else "")) if extracted["kind"]=="refund" else None,
             **provider_evidence(extracted),"reason":"Not spending: "+extracted["kind"] if excluded else None,
             "requires_review":any(extracted["confidence"][k]<.85 for k in ("amount","currency","date","intent")),"duplicate_ids":[]}
+        if income:
+            line["transaction_type"]="cash_income"
+        if extracted.get("direction"):
+            line["direction"]=extracted["direction"]
+        contact = extracted.get("aa_contact")
+        if contact:
+            enabled = contact in contacts
+            line.update(aa_contact=contact, aa_default=enabled, aa=enabled,
+                        category_id=None, requires_review=any(extracted["confidence"][k]<.85
+                            for k in ("date","amount","currency")))
+            if enabled:
+                dine = match("Dine", expenses)
+                incoming = line["direction"]=="in"
+                line.update(transaction_type="refund" if incoming else "expense",
+                            category_id=str(dine["id"]) if dine else None, category_uncertain=not dine,
+                            remarks="AA 收回" if incoming else "AA 餐费")
         targets=provider_matches(conn,actor.household_id,account["id"],line["provider_transaction_id"],line.get("provider_id_namespace"))
         if len(targets)==1 and targets[0]["status"]=="committed" and not excluded:
             try:
@@ -154,10 +190,16 @@ def validate(conn,actor,receipt,proposed,confirming=False):
         "SELECT id,extracted_payload FROM statement_lines WHERE household_id=%s AND request_id=%s",
         (actor.household_id,receipt["id"]))}
     provider_groups={}
+    preferences={}
     for line in draft["lines"]:
         rid=line["row_id"]
         extracted=evidence[rid]
         line.update(provider_evidence(extracted))
+        if line.get("remember_aa") is not None:
+            contact = extracted.get("aa_contact")
+            if not contact or (contact in preferences and preferences[contact]!=line["remember_aa"]):
+                warn("INVALID_AA_CONTACT","Check the contact preference.",rid)
+            preferences[contact]=line["remember_aa"]
         # Restore legacy automatic reference links; preserve explicit decisions.
         if extracted.get("provider_transaction_id") and not line["provider_id_namespace"] and line["action"]=="link_existing" and not line.get("confirm_facts"):
             line.update(action="create",transaction_id=None,expected_transaction_version=None,explicit_create=False)
@@ -173,8 +215,13 @@ def validate(conn,actor,receipt,proposed,confirming=False):
                 target=spending.require_record(conn,actor.household_id,line["transaction_id"],line["expected_transaction_version"])
                 if target["status"]!="committed":
                     fail("IMPORT_CHANGED","This transaction was voided. Skip the statement line or review the original record.",409)
-                if target["transaction_type"] not in ("expense","refund"):
-                    fail("INVALID_STATEMENT_LINK","Select an expense or refund.")
+                if target["transaction_type"] not in ("expense","refund","cash_income"):
+                    fail("INVALID_STATEMENT_LINK","Select an expense, refund or income.")
+                if extracted.get("direction") and ((extracted["direction"]=="out") != (target["transaction_type"]=="expense")):
+                    fail("STATEMENT_DIRECTION_MISMATCH","Check the linked transaction direction.")
+                if "cash_income" in (line.get("transaction_type"),target["transaction_type"]):
+                    if not identity_agrees(line,target) or (target.get("account_id") and target["account_id"]!=account["id"]):
+                        fail("INVALID_STATEMENT_LINK","Check the date, account, currency, type and amount of the income.")
                 if prior and {str(t["id"]) for t in prior}!={str(target["id"])}:
                     fail("IMPORT_CHANGED","This provider ID already identifies a different transaction.",409)
                 if line.get("provider_transaction_id"):
@@ -187,13 +234,19 @@ def validate(conn,actor,receipt,proposed,confirming=False):
             day=business_date(line.get("occurred_on"),household)
             if start and not start<=day<=end:
                 fail("STATEMENT_DATE_OUTSIDE_PERIOD","Business date lies outside the reviewed statement period.")
-            if line.get("transaction_type") not in ("expense","refund"):
-                fail("INVALID_TRANSACTION_TYPE","Select expense or refund for this statement line.")
+            if line.get("transaction_type") not in ("expense","refund","cash_income"):
+                fail("INVALID_TRANSACTION_TYPE","Select expense, refund or income for this statement line.")
+            income=line["transaction_type"]=="cash_income"
+            if extracted.get("direction") and ((extracted["direction"]=="out") != (line["transaction_type"]=="expense")):
+                fail("STATEMENT_DIRECTION_MISMATCH","Check the debit or credit direction.")
             if line["transaction_type"]=="refund" and not (line.get("remarks") or "").strip():
                 fail("REFUND_NOTE_REQUIRED","Provide a category and note for the unlinked refund.")
             category=schema.get_category(conn,actor.household_id,line.get("category_id")) if line.get("category_id") else None
-            if not category or category["status"]!="active" or category["category_type"]!="expense":
-                fail("INVALID_CATEGORY","Select an active expense category.")
+            if not category or category["status"]!="active" or category["category_type"]!=("income" if income else "expense"):
+                fail("INVALID_CATEGORY","Select an active category of the correct type.")
+            if line.get("aa") and (not extracted.get("aa_contact") or income or category["name"].strip().casefold()!="dine"
+                    or line["original_currency"]!="SGD" or line["action"]!="create"):
+                fail("INVALID_AA_CONTACT","AA requires a personal SGD transfer and Dine category.")
             if line["action"]=="use_schedule_period":
                 if line["transaction_type"]!="expense":
                     fail("INVALID_SCHEDULE","Only expenses bind schedule periods.")
@@ -204,9 +257,9 @@ def validate(conn,actor,receipt,proposed,confirming=False):
                 warn("STATEMENT_LINE_UNCERTAIN","Review the amount, currency, business date and spending intent.",rid)
             candidates=repo.rows(conn,"SELECT id FROM transactions WHERE household_id=%s AND status='committed' "
                 "AND transaction_type=%s AND occurred_on=%s AND original_amount=%s AND original_currency=%s "
-                "AND merchant_normalized IS NOT DISTINCT FROM %s AND (account_id=%s OR account_id IS NULL)",
+                "AND (%s OR merchant_normalized IS NOT DISTINCT FROM %s) AND (account_id=%s OR account_id IS NULL)",
                 (actor.household_id,line["transaction_type"],day,line["original_amount"],line["original_currency"],
-                 " ".join(line["merchant"].casefold().split()) if line.get("merchant") else None,account["id"]))
+                 income, " ".join(line["merchant"].casefold().split()) if line.get("merchant") else None,account["id"]))
             ids=sorted(str(c["id"]) for c in candidates)
             if line["action"]=="create" and ids and (not line.get("explicit_create") or bool(set(ids)-set(line.get("duplicate_ids",[])))):
                 warn("POSSIBLE_DUPLICATE","Choose link, skip, or explicitly create another purchase.",rid)
@@ -260,7 +313,7 @@ def upload(factory,actor,account_id,key,content,password,parser):
             result={"error":{"code":code,"message":"Open the existing import for this document.","retryable":False,"details":{"request_id":str(others[0]["id"])}}}
             return receipts.response(receipts.terminal(conn,actor,row,"rejected",result,409,code))
         repo.rows(conn,"UPDATE ingestion_requests SET statement_account_id=%s,document_sha256=%s,parser_version=%s WHERE household_id=%s AND id=%s RETURNING id",(account_id,digest,PARSER_VERSION,actor.household_id,row["id"]))
-        accounts,categories=references(conn,actor.household_id)
+        accounts,categories=references(conn,actor.household_id,include_income=True)
         account=next(a for a in accounts if a["id"]==account["id"])
         head=balances.head_fields(conn,actor.household_id,account_id)
     try:

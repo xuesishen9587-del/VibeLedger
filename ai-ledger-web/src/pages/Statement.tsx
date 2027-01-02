@@ -21,6 +21,10 @@ import {
   reviewReason,
   statementGlobalWarnings,
   globalRecovery,
+  needsReview,
+  changeNature,
+  setContact,
+  pendingEdits,
 } from "../lib/statement";
 import type {
   Receipt,
@@ -330,12 +334,54 @@ function StatementUpload() {
     </Card>
   );
 }
+function Nature({
+  row,
+  change,
+  inline = false,
+}: {
+  row: StatementLine;
+  change: (change: Partial<StatementLine>) => void;
+  inline?: boolean;
+}) {
+  const { categories } = useApp();
+  const dine = categories.find(
+    (c) =>
+      c.category_type === "expense" &&
+      c.status === "active" &&
+      c.name.trim().toLowerCase() === "dine",
+  );
+  return (
+    <select
+      aria-label={inline ? `第 ${row.row_no} 笔性质` : "交易性质"}
+      value={
+        row.action === "skip"
+          ? "skip"
+          : row.aa
+            ? "aa"
+            : row.transaction_type || ""
+      }
+      onChange={(e) => change(changeNature(row, e.target.value, dine?.id))}
+    >
+      <option value="">待确认</option>
+      {row.aa_contact && (
+        <option value="aa" disabled={!dine}>
+          {row.direction === "in" ? "AA 收回" : "AA 餐费"}
+        </option>
+      )}
+      {row.direction !== "in" && <option value="expense">消费</option>}
+      {row.direction !== "out" && <option value="refund">退款</option>}
+      {row.direction !== "out" && <option value="cash_income">收入</option>}
+      {inline && <option value="skip">跳过</option>}
+    </select>
+  );
+}
 function StatementDetail({
   row,
   onChange,
   onClose,
   onConfirm,
   warnings,
+  recheck,
   busy,
   error: saveError,
 }: {
@@ -344,13 +390,17 @@ function StatementDetail({
   onClose: () => void;
   onConfirm: () => void;
   warnings: Warning[];
+  recheck: boolean;
   busy: boolean;
   error: Error | null;
 }) {
   const { api, categories } = useApp();
-  const blocked = warnings.some(
-    (w) => !["STATEMENT_LINE_UNCERTAIN", "POSSIBLE_DUPLICATE"].includes(w.code),
-  );
+  const blocked =
+    recheck ||
+    warnings.some(
+      (w) =>
+        !["STATEMENT_LINE_UNCERTAIN", "POSSIBLE_DUPLICATE"].includes(w.code),
+    );
   const [targets, setTargets] = useState<Transaction[]>([]),
     [error, setError] = useState<Error | null>(null);
   const schedules = useResource<Page<Schedule>>(
@@ -362,7 +412,13 @@ function StatementDetail({
   const candidates = useResource<Page<Transaction>>(
     row.action === "link_existing"
       ? "/transactions" +
-          query({ merchant: search || row.merchant, cursor: null, limit: 30 })
+          query({
+            merchant:
+              search ||
+              (row.transaction_type === "cash_income" ? null : row.merchant),
+            cursor: null,
+            limit: 30,
+          })
       : null,
   );
   useEffect(() => {
@@ -421,14 +477,14 @@ function StatementDetail({
             onChange={(e) =>
               onChange({
                 action: e.target.value as StatementLine["action"],
-                reason:
-                  e.target.value === "skip" ? "不计入本次支出" : row.reason,
+                reason: e.target.value === "skip" ? "不计入本次收支" : null,
+                ...(e.target.value !== "create" ? { aa: false } : {}),
               })
             }
           >
-            <option value="create">记为一笔独立消费 / 退款</option>
+            <option value="create">记为一笔独立消费 / 退款 / 收入</option>
             <option value="link_existing">已经记过，关联已有记录</option>
-            <option value="skip">跳过，不计入支出</option>
+            <option value="skip">跳过，不计入收支</option>
             <option value="use_schedule_period">对应月度计划的某一期</option>
           </select>
         </Field>
@@ -462,29 +518,28 @@ function StatementDetail({
               </select>
             </Field>
             <Field label="交易性质">
-              <select
-                value={row.transaction_type || ""}
-                onChange={(e) =>
-                  onChange({
-                    transaction_type: e.target.value as "expense" | "refund",
-                  })
-                }
-              >
-                <option value="">请选择</option>
-                <option value="expense">消费</option>
-                <option value="refund">退款</option>
-              </select>
+              <Nature row={row} change={onChange} />
             </Field>
-            <Field label="支出分类">
+            <Field
+              label={
+                row.transaction_type === "cash_income" ? "收入分类" : "支出分类"
+              }
+            >
               <select
                 value={row.category_id || ""}
-                onChange={(e) => onChange({ category_id: e.target.value })}
+                onChange={(e) =>
+                  onChange({ category_id: e.target.value || null })
+                }
               >
                 <option value="">请选择</option>
                 {categories
                   .filter(
                     (c) =>
-                      c.status === "active" && c.category_type === "expense",
+                      c.status === "active" &&
+                      c.category_type ===
+                        (row.transaction_type === "cash_income"
+                          ? "income"
+                          : "expense"),
                   )
                   .map((c) => (
                     <option key={c.id} value={c.id}>
@@ -608,9 +663,11 @@ function StatementDetail({
           </Field>
         )}
         <p className="muted small">
-          {blocked
-            ? "核对不能代替修改。保存后会重新校验，仍有问题会在此显示。"
-            : "核对金额、日期和交易性质后，确认这一笔。其他交易的疑点会继续保留。"}
+          {recheck && !warnings.length
+            ? "已修改，请保存并重新检查。"
+            : blocked
+              ? "核对不能代替修改。保存后会重新校验，仍有问题会在此显示。"
+              : "核对金额、日期和交易性质后，确认这一笔。其他交易的疑点会继续保留。"}
         </p>
         <div className="form-footer">
           <Button
@@ -674,14 +731,19 @@ function ClosingBalance({
   return (
     <details className="balance-option">
       <summary>
-        同时更新账单余额 <Tag>{b.selected ? "已选择" : "仅导入支出"}</Tag>
+        同时更新账单余额 <Tag>{b.selected ? "已选择" : "仅导入收支"}</Tag>
       </summary>
       <p>余额与消费合计分开记录。信用卡的本期应还款不等于总欠款。</p>
       <label className="check">
         <input
           type="checkbox"
           checked={b.selected}
-          onChange={(e) => set({ selected: e.target.checked })}
+          onChange={(e) =>
+            set({
+              selected: e.target.checked,
+              account_id: b.account_id || draft.account_id,
+            })
+          }
         />
         同时保存这个账户的余额
       </label>
@@ -746,6 +808,9 @@ export function StatementWorkspace({
   const [draft, setDraft] = useState<StatementDraft>(() =>
     structuredClone(receipt.draft),
   );
+  const [batch, setBatch] = useState<Set<string> | null>(null);
+  const [bulkType, setBulkType] = useState("");
+  const [bulkCategory, setBulkCategory] = useState("");
   const [confirmed, setConfirmed] = useState(new Set<string>()),
     [confirmedCategories, setConfirmedCategories] = useState(new Set<string>());
   const [filter, setFilter] = useState("all"),
@@ -777,6 +842,7 @@ export function StatementWorkspace({
     if (inputVersion.current !== receipt.row_version) {
       inputVersion.current = receipt.row_version;
       setDraft(structuredClone(receipt.draft));
+      setBatch(null);
       setConfirmed(new Set());
       setConfirmedCategories(new Set());
       setRestored(false);
@@ -801,27 +867,84 @@ export function StatementWorkspace({
   const update = (id: string, change: Partial<StatementLine>) => {
     setDraft((d) => ({
       ...d,
-      lines: d.lines.map((r) => (r.row_id === id ? { ...r, ...change } : r)),
+      lines: d.lines.map((r) =>
+        r.row_id === id
+          ? {
+              ...r,
+              ...change,
+              ...(r.aa &&
+              !("aa" in change) &&
+              "category_id" in change &&
+              r.category_id !== change.category_id
+                ? { aa: false }
+                : {}),
+            }
+          : r,
+      ),
     }));
     if ("category_id" in change)
       setConfirmedCategories((s) => new Set([...s, id]));
   };
-  const summary = statementSummary(draft, confirmed);
+  const pending = pendingEdits(receipt.draft, draft);
+  const summary = statementSummary({ ...draft, warnings: pending }, confirmed);
   const globalWarnings = statementGlobalWarnings(draft);
-  const needs = (row: StatementLine) =>
-    (row.action !== "skip" &&
-      row.requires_review &&
-      !confirmed.has(row.row_id)) ||
-    lineWarnings(row, draft.warnings, confirmed).length > 0;
+  const needs = (row: StatementLine) => needsReview(row, pending, confirmed);
+  const dine = categories.find(
+    (c) =>
+      c.category_type === "expense" &&
+      c.status === "active" &&
+      c.name.trim().toLowerCase() === "dine",
+  );
+  const contacts = new Map<string, StatementLine[]>();
+  for (const line of draft.lines)
+    if (line.aa_contact) {
+      const list = contacts.get(line.aa_contact) || [];
+      list.push(line);
+      contacts.set(line.aa_contact, list);
+    }
   const visible = draft.lines.filter(
     (r) =>
-      (filter === "all" || needs(r)) &&
+      (filter === "all" ||
+        (filter === "review" && needs(r)) ||
+        (filter === "income" &&
+          r.transaction_type === "cash_income" &&
+          r.action !== "skip") ||
+        (filter === "aa" && r.aa) ||
+        (filter === "transfers" && r.aa_contact)) &&
       (!search ||
         [r.expense_content, r.merchant].some((v) =>
           (v || "").toLowerCase().includes(search.toLowerCase()),
         )),
   );
   const row = draft.lines.find((r) => r.row_id === selected);
+  const checked = visible.filter(
+    (r) => batch?.has(r.row_id) && r.action === "create",
+  );
+  const batchScope = bulkType === "cash_income" ? "income" : "expense";
+  const incompatible = checked.some(
+    (r) =>
+      (bulkType === "aa" && !r.aa_contact) ||
+      (bulkType === "expense" && r.direction === "in") ||
+      (["cash_income", "refund"].includes(bulkType) && r.direction === "out"),
+  );
+  function applyBatch() {
+    if (!checked.length || !bulkType || incompatible) return;
+    const ids = new Set(checked.map((r) => r.row_id));
+    setDraft((d) => ({
+      ...d,
+      lines: d.lines.map((r) => {
+        if (!ids.has(r.row_id)) return r;
+        const next = { ...r, ...changeNature(r, bulkType, dine?.id) };
+        if (bulkCategory && !["skip", "aa"].includes(bulkType)) {
+          next.category_id = bulkCategory;
+          next.category_uncertain = false;
+        }
+        return next;
+      }),
+    }));
+    if (bulkCategory) setConfirmedCategories((s) => new Set([...s, ...ids]));
+    setBatch(null);
+  }
   const account = accounts.find((a) => a.id === draft.account_id);
   const hasSignedAmounts = draft.lines.some(
     (r) => r.action !== "skip" && /^-\d/.test(r.original_amount || ""),
@@ -1000,12 +1123,26 @@ export function StatementWorkspace({
         </div>
         <div>
           <strong>{summary.refunds}</strong>
-          <span>笔退款</span>
+          <span>笔退款 / AA 收回</span>
+        </div>
+        <div>
+          <strong>{summary.incomes}</strong>
+          <span>笔收入</span>
         </div>
         <div>
           <strong>{summary.repayments}</strong>
           <span>笔还款 · 不计支出</span>
         </div>
+        {summary.incomeTotals.length > 0 && (
+          <div className="statement-total">
+            <span>本次新增收入</span>
+            {summary.incomeTotals.map((t) => (
+              <strong key={t.currency}>
+                {money(t.amount, t.currency)} <small>{t.currency}</small>
+              </strong>
+            ))}
+          </div>
+        )}
         <div className="statement-total">
           <span>本次新增净支出</span>
           {summary.totals.map((t) => (
@@ -1035,6 +1172,9 @@ export function StatementWorkspace({
             }
           />
           我核对过，这份账单属于「{account?.name}」
+          {draft.confirm_account_identity &&
+            !receipt.draft.confirm_account_identity &&
+            " · 已勾选，提交时复查"}
         </label>
       )}
       {draft.partial && (
@@ -1081,6 +1221,37 @@ export function StatementWorkspace({
           </Button>
         </section>
       )}
+      {contacts.size > 0 && (
+        <details className="card aa-contacts" open>
+          <summary>常用 AA 同事 · {contacts.size} 个账单姓名</summary>
+          <p className="muted small">
+            勾选后，待确认的转出记
+            Dine，转入按到账日抵减餐费。整单导入后仅在此账户记住相同姓名。遮挡姓名可能重名，请逐笔核对。取消勾选可停用。
+          </p>
+          {!dine && (
+            <p className="notice warning">
+              请先启用 Dine 支出分类，才能预填 AA。
+            </p>
+          )}
+          <div className="contact-list">
+            {[...contacts].map(([name, rows]) => (
+              <label key={name}>
+                <input
+                  type="checkbox"
+                  disabled={busy || !dine}
+                  checked={rows[0].remember_aa ?? rows[0].aa_default ?? false}
+                  onChange={(e) =>
+                    setDraft(
+                      setContact(draft, name, e.target.checked, dine?.id),
+                    )
+                  }
+                />
+                {name} <small>{rows.length} 笔</small>
+              </label>
+            ))}
+          </div>
+        </details>
+      )}
       <section className="card statement-workspace">
         <div className="filters">
           <div className="tabs">
@@ -1096,6 +1267,38 @@ export function StatementWorkspace({
             >
               只看待检查 {summary.review}
             </button>
+            <button
+              className={filter === "income" ? "selected" : ""}
+              onClick={() => setFilter("income")}
+            >
+              收入
+            </button>
+            {contacts.size > 0 && (
+              <>
+                <button
+                  className={filter === "transfers" ? "selected" : ""}
+                  onClick={() => setFilter("transfers")}
+                >
+                  个人往来
+                </button>
+                <button
+                  className={filter === "aa" ? "selected" : ""}
+                  onClick={() => setFilter("aa")}
+                >
+                  AA
+                </button>
+              </>
+            )}
+            <button
+              disabled={busy}
+              onClick={() => {
+                setBatch(batch ? null : new Set());
+                setBulkType("");
+                setBulkCategory("");
+              }}
+            >
+              {batch ? "取消批量修改" : "批量修改"}
+            </button>
           </div>
           <label className="search">
             <Search size={15} />
@@ -1108,13 +1311,93 @@ export function StatementWorkspace({
           </label>
         </div>
         <fieldset disabled={busy}>
+          {batch && (
+            <div className="batch-edit">
+              <span>当前可见并勾选 {checked.length} 笔</span>
+              <select
+                aria-label="批量修改性质"
+                value={bulkType}
+                onChange={(e) => {
+                  setBulkType(e.target.value);
+                  setBulkCategory("");
+                }}
+              >
+                <option value="">选择性质</option>
+                <option value="expense">消费</option>
+                <option value="cash_income">收入</option>
+                <option value="refund">退款</option>
+                {contacts.size > 0 && dine && (
+                  <option value="aa">仅本次 AA</option>
+                )}
+                <option value="skip">跳过</option>
+              </select>
+              {bulkType && !["skip", "aa"].includes(bulkType) && (
+                <select
+                  aria-label="批量修改分类"
+                  value={bulkCategory}
+                  onChange={(e) => setBulkCategory(e.target.value)}
+                >
+                  <option value="">选择分类</option>
+                  {categories
+                    .filter(
+                      (c) =>
+                        c.status === "active" && c.category_type === batchScope,
+                    )
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                </select>
+              )}
+              <Button
+                onClick={applyBatch}
+                disabled={
+                  !checked.length ||
+                  !bulkType ||
+                  incompatible ||
+                  (!["skip", "aa"].includes(bulkType) && !bulkCategory)
+                }
+              >
+                应用到草稿
+              </Button>
+              {incompatible && (
+                <span role="alert">部分交易方向或类型不符，请调整勾选。</span>
+              )}
+            </div>
+          )}
           <div className="table-wrap statement-table-wrap">
             <table className="ledger-table statement-table">
               <thead>
                 <tr>
-                  <th className="row-number">#</th>
+                  <th className="row-number">
+                    {batch ? (
+                      <input
+                        type="checkbox"
+                        aria-label="选择可见新增行"
+                        checked={
+                          checked.length > 0 &&
+                          checked.length ===
+                            visible.filter((r) => r.action === "create").length
+                        }
+                        onChange={(e) =>
+                          setBatch(
+                            new Set(
+                              e.target.checked
+                                ? visible
+                                    .filter((r) => r.action === "create")
+                                    .map((r) => r.row_id)
+                                : [],
+                            ),
+                          )
+                        }
+                      />
+                    ) : (
+                      "#"
+                    )}
+                  </th>
                   <th>日期</th>
-                  <th>消费内容 / 商户</th>
+                  <th>内容 / 商户或对方</th>
                   <th>性质</th>
                   <th>分类</th>
                   <th className="amount">金额</th>
@@ -1132,7 +1415,23 @@ export function StatementWorkspace({
                       (r.action === "skip" ? "skipped" : "")
                     }
                   >
-                    <td className="row-number">{r.row_no}</td>
+                    <td className="row-number">
+                      {batch && r.action === "create" ? (
+                        <input
+                          type="checkbox"
+                          aria-label={`勾选第 ${r.row_no} 笔`}
+                          checked={batch.has(r.row_id)}
+                          onChange={(e) => {
+                            const next = new Set(batch);
+                            if (e.target.checked) next.add(r.row_id);
+                            else next.delete(r.row_id);
+                            setBatch(next);
+                          }}
+                        />
+                      ) : (
+                        r.row_no
+                      )}
+                    </td>
                     <td>
                       <input
                         aria-label={`第 ${r.row_no} 笔日期`}
@@ -1144,6 +1443,11 @@ export function StatementWorkspace({
                       />
                     </td>
                     <td className="statement-description">
+                      {r.direction && (
+                        <small className="statement-direction">
+                          {r.direction === "in" ? "转入 +" : "转出 −"}
+                        </small>
+                      )}
                       <input
                         aria-label={`第 ${r.row_no} 笔消费内容`}
                         value={r.expense_content || ""}
@@ -1157,6 +1461,7 @@ export function StatementWorkspace({
                       />
                       <input
                         aria-label={`第 ${r.row_no} 笔商户`}
+                        maxLength={240}
                         value={r.merchant || ""}
                         placeholder="未识别商户"
                         onChange={(e) =>
@@ -1165,44 +1470,35 @@ export function StatementWorkspace({
                       />
                     </td>
                     <td>
-                      {r.action === "skip" ? (
-                        <span>{kindLabel[r.kind || ""] || "非支出"}</span>
-                      ) : (
-                        <select
-                          aria-label={`第 ${r.row_no} 笔性质`}
-                          value={r.transaction_type || ""}
-                          onChange={(e) =>
-                            update(r.row_id, {
-                              transaction_type: e.target.value as
-                                "expense" | "refund",
-                            })
-                          }
-                        >
-                          <option value="">待确认</option>
-                          <option value="expense">消费</option>
-                          <option value="refund">退款</option>
-                        </select>
-                      )}
+                      <Nature
+                        row={r}
+                        inline
+                        change={(change) => update(r.row_id, change)}
+                      />
                     </td>
                     <td>
                       <select
                         aria-label={`第 ${r.row_no} 笔分类`}
                         value={r.category_id || ""}
                         onChange={(e) =>
-                          update(r.row_id, { category_id: e.target.value })
+                          update(r.row_id, {
+                            category_id: e.target.value || null,
+                          })
                         }
                       >
                         <option value="">待分类</option>
                         {categories
                           .filter(
                             (c) =>
-                              c.category_type === "expense" &&
-                              c.status === "active",
+                              c.category_type ===
+                                (r.transaction_type === "cash_income"
+                                  ? "income"
+                                  : "expense") && c.status === "active",
                           )
                           .map((c) => (
                             <option key={c.id} value={c.id}>
                               {c.is_fallback && r.category_uncertain
-                                ? "待分类"
+                                ? c.name + "（待核对）"
                                 : c.name}
                             </option>
                           ))}
@@ -1212,6 +1508,7 @@ export function StatementWorkspace({
                       <input
                         className="amount"
                         aria-label={`第 ${r.row_no} 笔金额`}
+                        maxLength={80}
                         inputMode="decimal"
                         value={r.original_amount || ""}
                         onChange={(e) =>
@@ -1241,7 +1538,7 @@ export function StatementWorkspace({
                         className={
                           "row-status " + (needs(r) ? "attention" : "")
                         }
-                        title={lineWarnings(r, draft.warnings, confirmed)
+                        title={lineWarnings(r, pending, confirmed)
                           .map(reviewReason)
                           .join("；")}
                         onClick={() => setSelected(r.row_id)}
@@ -1262,7 +1559,7 @@ export function StatementWorkspace({
                                 : "就绪"}
                         <ChevronRight size={12} />
                       </button>
-                      {lineWarnings(r, draft.warnings, confirmed)
+                      {lineWarnings(r, pending, confirmed)
                         .filter(
                           (w) =>
                             ![
@@ -1298,7 +1595,13 @@ export function StatementWorkspace({
       {draft.balance && <ClosingBalance draft={draft} setDraft={setDraft} />}
       <div className="statement-footer">
         <span>
-          <strong>{summary.purchases + summary.refunds} 笔新增</strong> ·{" "}
+          <strong>
+            {summary.purchases + summary.refunds + summary.incomes} 笔新增
+          </strong>{" "}
+          ·{" "}
+          {summary.unresolved > 0 && (
+            <span>{summary.unresolved} 笔待定 · </span>
+          )}
           {summary.linked} 笔已记过 · {summary.skipped} 笔跳过
         </span>
         <div className="actions">
@@ -1328,7 +1631,10 @@ export function StatementWorkspace({
       {row && (
         <StatementDetail
           row={row}
-          warnings={lineWarnings(row, draft.warnings, confirmed)}
+          warnings={lineWarnings(row, pending, confirmed)}
+          recheck={draft.warnings.some(
+            (w) => w.row_id === row.row_id && !pending.includes(w),
+          )}
           busy={busy}
           error={error}
           onChange={(change) => update(row.row_id, change)}
@@ -1340,7 +1646,9 @@ export function StatementWorkspace({
       )}
       {discard && (
         <Modal title="放弃这份账单？" onClose={() => setDiscard(false)}>
-          <p>这份尚未保存的账单将被取消，不会新增消费或改变余额。</p>
+          <p>
+            这份尚未保存的账单将被取消，不会新增收支、记住联系人或改变余额。
+          </p>
           <ActionForm
             label="确认放弃"
             onSave={async () => {
@@ -1468,7 +1776,7 @@ export function StatementPage({ identity }: { identity?: string }) {
                 : navigate("/spending")
             }
           >
-            {receipt.status === "processing" ? "查询结果" : "查看日常支出"}
+            {receipt.status === "processing" ? "查询结果" : "查看收支明细"}
           </Button>
         </Card>
       )}

@@ -14,6 +14,7 @@ class HouseholdMember(BaseModel):
     user_id: UUID
     display_name: str
     status: Literal["active", "disabled"]
+    is_current: bool
 
 
 class HouseholdMemberList(BaseModel):
@@ -29,6 +30,7 @@ def members(
     # Include disabled members so existing ownership can still be named.
     # Do not return email, Auth subject, role or other identity metadata.
     return HouseholdMemberList(items=[
-        HouseholdMember(user_id=row["user_id"], display_name=row["display_name"], status=row["user_status"])
+        HouseholdMember(user_id=row["user_id"], display_name=row["display_name"], status=row["user_status"],
+                        is_current=str(row["user_id"]) == str(actor.user_id))
         for row in list_household_members(conn, actor.household_id)
     ])

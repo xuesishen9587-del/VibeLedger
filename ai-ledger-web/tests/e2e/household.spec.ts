@@ -675,6 +675,96 @@ for (const width of [2560, 1366, 390, 320]) {
   });
 }
 
+for (const width of [1440,390,320]) {
+  test(`household insights and interactive monthly charts at ${width}px`, async ({page}, info)=>{
+    await page.setViewportSize({width,height:width<600?844:1024});
+    const fixture=await setup(page);
+    let calls=0;
+    let gap=false;
+    const sizes:number[]=[];
+    await page.route("**/api/v1/reports/analysis/insights",r=>{
+      calls++;
+      expect(r.request().method()).toBe("POST");
+      expect(Object.keys(r.request().postDataJSON()).sort()).toEqual(["month","snapshot"]);
+      if(calls===1)return r.fulfill({status:503,json:{}});
+      return r.fulfill({json:{observation:"餐饮是本月主要的日常支出。",check:"是否有临时聚餐？",suggestion:"下月单独核对聚餐开销。"}});
+    });
+    await page.route("**/api/v1/reports/analysis?*",r=>{
+      const params=new URL(r.request().url()).searchParams;
+      const [y,m]=params.get("month")!.split("-").map(Number);
+      const size=Number(params.get("months"));
+      sizes.push(size);
+      const series=Array.from({length:size},(_,idx)=>{
+        const month=new Date(Date.UTC(y,m-size+idx,1)).toISOString().slice(0,7);
+        const i=(idx+12)%12;
+        const income=[16500,17600,16800,18500,16700,18100,19050,18200,20000,18500,19600,21000][i];
+        const food=[2200,2710,2510,3160,2960,3220,3400,3100,3650,3180,3410,3980][i];
+        const shop=[2100,1860,3100,2300,2700,2400,3200,1780,2640,2250,2310,2640][i];
+        const travel=[1300,1700,2000,3200,1800,2500,1800,2600,2090,1350,1600,1450][i];
+        const amounts=[food,shop,travel,880];
+        const net=amounts.reduce((a,b)=>a+b);
+        const missing=gap && idx===size-1;
+        const refundOnly=gap && idx===size-2;
+        return {month,through:month+"-28",snapshot:month.padEnd(64,"0"),income:income.toFixed(2),
+          expenses:(net+50).toFixed(2),refunds:"50.00",
+          income_count:2,income_status:"recorded",spending_count:43,missing_fx:missing?1:0,
+          net_spending:missing?null:refundOnly?"-80.00":net.toFixed(2),surplus:missing?null:(income-net).toFixed(2),
+          previous_through:new Date(Date.UTC(y,m-size+idx,0)).toISOString().slice(0,10),average:"7850.00",
+          delta:missing?null:"750.00",positive_total:missing?null:refundOnly?"0.00":net.toFixed(2),
+          categories:categories.map((c,j)=>({id:c.id,count:5,net:missing?null:refundOnly?"-20.00":amounts[j].toFixed(2),share:missing||refundOnly?null:(100*amounts[j]/net).toFixed(1)})),
+          changes:missing?[]:[{id:"food",before:"3410.00",after:"3980.00",delta:"570.00"},{id:"shop",before:"2310.00",after:"2640.00",delta:"330.00"},{id:"travel",before:"1600.00",after:"1450.00",delta:"-150.00"}],
+          native:[{currency:"SGD",income:null,expenses:"240.00",refunds:"15.00",net_spending:"225.00"}]};
+      });
+      return r.fulfill({json:{months:series,reporting_currency:"CNY",through:"2027-01-01",schedules_current_through:"9999-12-31"}});
+    });
+    await login(page);
+    await page.getByRole("link",{name:"收支分析"}).click();
+    const chart=page.getByRole("group",{name:"选择收支月份"});
+    await expect(chart.getByRole("button")).toHaveCount(12);
+    expect(sizes).toEqual([12]);
+    await expect(page.locator(".vl-ring circle")).toHaveCount(4);
+    await expect(page.getByText("44.5%")).toBeVisible();
+    expect(calls).toBe(0);
+    expect(fixture.writes).toEqual([]);
+    await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await page.screenshot({path:info.outputPath("analysis-"+width+".png"),fullPage:true});
+    await chart.getByRole("button").nth(8).click();
+    const selected=await page.getByLabel("分析月份").inputValue();
+    await expect(page.locator(".vl-readout").first()).toContainText(selected);
+    await page.getByText(/原币汇总/).click();
+    await expect(page.getByText("SGD",{exact:true})).toBeVisible();
+    await page.getByText(/原币汇总/).click();
+    await page.getByRole("button",{name:"收入",exact:true}).click();
+    await expect(page.locator(".vl-trend path[stroke-linejoin=round]")).toHaveCount(2);
+    const category=page.getByRole("region",{name:"分类净支出趋势"});
+    await category.getByRole("button",{name:"其他"}).click();
+    await expect(category.locator("path[stroke-linejoin=round]")).toHaveCount(4);
+    await page.getByRole("button",{name:"减少",exact:true}).click();
+    await expect(page.locator(".vl-changes")).toContainText("交通出行");
+    expect(calls).toBe(0);
+    await page.getByRole("button",{name:"分析本月消费"}).click();
+    await expect(page.getByText(/暂时无法生成建议/)).toBeVisible();
+    await page.getByRole("button",{name:"重新生成"}).click();
+    await expect(page.getByText(/下月单独核对/)).toBeVisible();
+    expect(calls).toBe(2);
+    await page.getByRole("button",{name:"上个月"}).click();
+    await expect(page.getByText(/下月单独核对/)).toHaveCount(0);
+    await page.getByRole("button",{name:"6个月",exact:true}).click();
+    await expect(chart.getByRole("button")).toHaveCount(6);
+    await page.locator(".vl-groups a").first().click();
+    await expect(page.getByLabel("分类筛选")).toHaveValue("food");
+    await page.getByRole("link",{name:/返回收支分析/}).click();
+    gap=true;
+    await page.getByRole("button",{name:"3个月",exact:true}).click();
+    await expect(page.getByText(/笔记录缺少汇率/)).toBeVisible();
+    await expect(page.getByRole("button",{name:"分析本月消费"})).toBeDisabled();
+    await page.getByRole("button",{name:"上个月"}).click();
+    await expect(page.getByText(/净支出为正的分类/)).toBeVisible();
+    await expect(page.locator(".vl-ring")).toHaveCount(0);
+    expect(calls).toBe(2);
+  });
+}
+
 async function login(page: Page) {
   await page.goto("/");
   await page.getByLabel("邮箱", { exact: true }).fill("test@example.com");

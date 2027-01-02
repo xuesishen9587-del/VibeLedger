@@ -10,10 +10,29 @@ from app.api.routes.transactions import page, get_fx_provider
 from app.domain.spending import fail
 from app.repositories import spending as repo, simplified_schema as settings
 from app.services import spending_reports as reports
-from app.services import income_months
+from app.services import income_months, household_analysis, analysis_insights
 from app.services.reference_fx_service import FrankfurterFxProvider
 
 router = APIRouter(prefix="/api/v1", tags=["Spending and Review"])
+
+MONTH = r"^[1-9][0-9]{3}-(0[1-9]|1[0-2])$"
+
+
+@router.get("/reports/analysis")
+def analysis(month: str = Query(pattern=MONTH), months: int = Query(12, ge=1, le=24),
+             actor=Depends(require_browser_auth), conn=Depends(get_db_connection)):
+    return household_analysis.report(conn, actor.household_id, month, months)
+
+
+class InsightRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    month: str = Field(pattern=MONTH)
+    snapshot: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.post("/reports/analysis/insights", response_model=analysis_insights.Insight)
+def insights(payload: InsightRequest, actor=Depends(require_browser_auth), conn=Depends(get_db_connection)):
+    return analysis_insights.analyze(conn, actor.household_id, payload.month, payload.snapshot)
 
 
 @router.get("/reports/spending")

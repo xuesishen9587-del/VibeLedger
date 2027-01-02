@@ -251,8 +251,9 @@ export function TransactionEditor({
 }
 export function SpendingPage() {
   const { categories, accounts, timezone } = useApp();
-  const [month, setMonth] = useState(today(timezone).slice(0, 7)),
-    [category, setCategory] = useState(""),
+  const drill = location.hash.match(/^#\/spending\/filter\/([1-9]\d{3}-(?:0[1-9]|1[0-2]))(?:\/([a-zA-Z0-9_-]+))?$/);
+  const [month, setMonth] = useState(drill?.[1] || today(timezone).slice(0, 7)),
+    [category, setCategory] = useState(drill?.[2] || ""),
     [account, setAccount] = useState(""),
     [direction, setDirection] = useState(""),
     [search, setSearch] = useState(""),
@@ -316,6 +317,7 @@ export function SpendingPage() {
       >
         查看和记录消费、退款及收入。
       </Heading>
+      {drill && <a className="text-link" href={"#/analysis/" + drill[1]}>← 返回收支分析</a>}
       <div className="toolbar spending-toolbar">
         <div className="tabs">
           <button
@@ -356,7 +358,10 @@ export function SpendingPage() {
       {tab === "schedules" ? (
         <Schedules />
       ) : tab === "analysis" ? (
-        <SpendingAnalysis />
+        <>
+          <div className="notice">这里按所选期间汇总消费。<a className="text-link" href={"#/analysis/" + month}>查看月度净支出、分类趋势和收支建议 →</a></div>
+          <SpendingAnalysis />
+        </>
       ) : (
         <>
           <ErrorBox error={report.error} retry={report.reload} />

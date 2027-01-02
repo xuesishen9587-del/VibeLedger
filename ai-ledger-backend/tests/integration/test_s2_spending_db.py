@@ -16,6 +16,78 @@ from tests.support.db_helper import BaseDbTestCase
 
 
 class TestS2SpendingDb(BaseDbTestCase):
+    def analysis(self, month="2026-02", size=12):
+        response = self.client.get("/api/v1/reports/analysis", params={"month": month, "months": size})
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()["months"]
+
+    def test_analysis_calendar_gaps_zero_net_negative_native_and_isolation(self):
+        self.post()
+        self.income()
+        self.post({"transaction_type": "refund", "original_amount": "5.31", "remarks": "private return",
+                   "occurred_on": "2026-02-03"})
+        self.assertEqual(self.zero(0, month="2026-02").status_code, 200)
+        months = self.analysis()
+        self.assertEqual(len(months), 12)
+        empty, jan, feb = months[-3:]
+        self.assertIsNone(empty["net_spending"])
+        self.assertEqual(jan["surplus"], "410.35")
+        self.assertEqual(feb["net_spending"], "-5.31")
+        self.assertEqual(feb["categories"][0]["share"], None)
+        self.assertEqual(feb["changes"][0]["delta"], "-105.31")
+        self.assertEqual(feb["surplus"], "5.31")
+        self.assertNotIn("private return", str(months))
+        self.assertEqual(self.analysis(size=1)[0], feb)
+        self.post({"original_currency": "SGD", "occurred_on": "2026-02-01"})
+        changed = self.analysis()[-1]
+        self.assertIsNone(changed["net_spending"])
+        self.assertIsNone(changed["surplus"])
+        self.assertEqual(changed["native"][1]["net_spending"], "100.00")
+        self.assertEqual(changed["changes"], [])
+        self.assertEqual(changed["income"], "0.00")
+        other = uuid4()
+        schema.create_household(self.conn, "Elsewhere", household_id=other)
+        self.conn.commit()
+        self.actor = AuthContext("browser", self.user, other, "member")
+        self.assertTrue(all(not m["categories"] and m["income"] is None for m in self.analysis()))
+
+    def test_analysis_only_sends_server_aggregates_on_explicit_current_request(self):
+        url = "/api/v1/reports/analysis/insights"
+        custom = schema.create_category(self.conn, self.hh, "Secret category", "expense")
+        self.conn.commit()
+        self.post({"remarks": "Secret notes", "merchant": "Secret shop", "category_id": str(custom["id"])})
+        with patch("app.services.analysis_insights.generate") as send:
+            send.return_value = {"observation": "结构集中", "check": "是否有临时消费？", "suggestion": "单独复盘"}
+            jan = self.analysis()[-2]
+            payload = {"month": jan["month"], "snapshot": jan["snapshot"]}
+            self.assertEqual(self.client.post(url, json=dict(payload, raw="No")).status_code, 422)
+            send.assert_not_called()
+            self.assertEqual(self.client.post(url, json=payload).status_code, 200)
+            facts = send.call_args.args[0]
+            self.assertEqual(facts["net_spending"], "100.00")
+            for text in ["Secret", str(self.hh), str(custom["id"]), str(self.user), "2026-01-01"]:
+                self.assertNotIn(text, str(facts))
+            self.post({"merchant": "Changed"})
+            self.assertEqual(self.client.post(url, json=payload).status_code, 409)
+            empty = self.analysis()[-1]
+            self.assertEqual(self.client.post(url, json={"month": "2026-02", "snapshot": empty["snapshot"]}).status_code, 422)
+            self.actor = AuthContext("device", self.user, self.hh, "owner")
+            self.assertEqual(self.client.get("/api/v1/reports/analysis?month=2026-01").status_code, 403)
+            self.assertEqual(self.client.post(url, json=payload).status_code, 403)
+            send.assert_called_once()
+
+    def test_analysis_partial_month_and_three_comparable_periods(self):
+        for month in ("01", "02", "03", "04"):
+            for day in ("01", "16"):
+                self.post({"occurred_on": f"2026-{month}-{day}", "original_amount": str(int(month) * 10)})
+        with patch("app.services.household_analysis.local_today", return_value=date(2026, 4, 10)):
+            apr = self.analysis("2026-04", 1)[0]
+            self.assertEqual((apr["average"], apr["previous_net"], apr["delta"]), ("20.00", "30.00", "10.00"))
+            self.assertEqual(apr["through"], "2026-04-10")
+            self.assertEqual(apr["previous_through"], "2026-03-10")
+            for params in ("month=2026-05", "month=2026-04&months=25", "month=2026-13"):
+                self.assertEqual(self.client.get("/api/v1/reports/analysis?" + params).status_code, 422)
+
     def test_content_search_manual_clear_and_duplicate_identity(self):
         first = self.post({"expense_content": "牛奶、纸巾", "merchant": "京东平台商户", "remarks": "周末采购"}).json()
         legacy = self.post({"merchant": "Another"}).json()

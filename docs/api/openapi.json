@@ -1159,6 +1159,57 @@
         "title": "IncomeMonthRequest",
         "type": "object"
       },
+      "Insight": {
+        "additionalProperties": false,
+        "properties": {
+          "check": {
+            "maxLength": 200,
+            "minLength": 2,
+            "title": "Check",
+            "type": "string"
+          },
+          "observation": {
+            "maxLength": 240,
+            "minLength": 2,
+            "title": "Observation",
+            "type": "string"
+          },
+          "suggestion": {
+            "maxLength": 240,
+            "minLength": 2,
+            "title": "Suggestion",
+            "type": "string"
+          }
+        },
+        "required": [
+          "observation",
+          "check",
+          "suggestion"
+        ],
+        "title": "Insight",
+        "type": "object"
+      },
+      "InsightRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "month": {
+            "pattern": "^[1-9][0-9]{3}-(0[1-9]|1[0-2])$",
+            "title": "Month",
+            "type": "string"
+          },
+          "snapshot": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Snapshot",
+            "type": "string"
+          }
+        },
+        "required": [
+          "month",
+          "snapshot"
+        ],
+        "title": "InsightRequest",
+        "type": "object"
+      },
       "LearningSummary": {
         "properties": {
           "account": {
@@ -6057,6 +6108,134 @@
         "summary": "Void",
         "tags": [
           "Investment interval gains"
+        ]
+      }
+    },
+    "/api/v1/reports/analysis": {
+      "get": {
+        "operationId": "analysis_api_v1_reports_analysis_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "month",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{3}-(0[1-9]|1[0-2])$",
+              "title": "Month",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "months",
+            "required": false,
+            "schema": {
+              "default": 12,
+              "maximum": 24,
+              "minimum": 1,
+              "title": "Months",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Analysis",
+        "tags": [
+          "Spending and Review"
+        ]
+      }
+    },
+    "/api/v1/reports/analysis/insights": {
+      "post": {
+        "operationId": "insights_api_v1_reports_analysis_insights_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InsightRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Insight"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Insights",
+        "tags": [
+          "Spending and Review"
         ]
       }
     },

@@ -14,7 +14,7 @@ import type {
 
 const members: HouseholdMember[] = [
   { user_id: "one", display_name: "小林", status: "active" },
-  { user_id: "two", display_name: "小夏", status: "active" },
+  { user_id: "two", display_name: "小夏", status: "active", is_current: true },
   { user_id: "empty", display_name: "原成员", status: "disabled" },
 ];
 const accounts: Account[] = ["日常钱包", "家庭储蓄", "外币投资"].map(
@@ -132,6 +132,29 @@ function setup(
   return { user: userEvent.setup(), request, command, ...view };
 }
 
+it("keeps family totals and prioritizes the signed-in member in both cards and reminders", async () => {
+  const { container, user } = setup({
+    load: (owner) => {
+      const data = report(owner);
+      return {
+        ...data,
+        accounts: data.accounts.map((row) => ({ ...row, needs_update: true })),
+      };
+    },
+  });
+  await screen.findByText("家庭净资产");
+  expect(container.querySelector(".account-card")).toHaveTextContent(
+    "家庭储蓄",
+  );
+  expect(container.querySelector(".wealth-reminders button")).toHaveTextContent(
+    "家庭储蓄",
+  );
+  await user.click(screen.getByRole("button", { name: "我 · 小夏" }));
+  await screen.findByText("小夏净资产");
+  expect(container.querySelectorAll(".account-card")).toHaveLength(1);
+  await user.click(screen.getByRole("button", { name: "全部家庭" }));
+  await screen.findByText("家庭净资产");
+});
 it("uses real member names and filters report accounts, totals and risk without changing shared family sections", async () => {
   const { user, request, command, container } = setup();
   await screen.findByText("家庭净资产");
@@ -237,7 +260,7 @@ it("retries the failed member directory while keeping household and unassigned v
   await user.click(
     within(screen.getByRole("alert")).getByRole("button", { name: "重试" }),
   );
-  await screen.findByRole("option", { name: "小夏" });
+  await screen.findByRole("option", { name: "我 · 小夏" });
   expect(
     request.mock.calls.filter(([p]) => p === "/household-members"),
   ).toHaveLength(2);

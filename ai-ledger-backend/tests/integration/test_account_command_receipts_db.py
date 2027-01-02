@@ -117,7 +117,9 @@ class TestAccountCommandReceiptsDb(BaseDbTestCase):
             self.assertEqual(response.status_code, 200, response.text)
             self.assertEqual({m["user_id"] for m in response.json()["items"]}, {str(self.user_id), str(member_id)})
             self.assertEqual({m["display_name"] for m in response.json()["items"]}, {"Receipt User", "Second Member"})
-            self.assertTrue(all(set(m) == {"user_id", "display_name", "status"} for m in response.json()["items"]))
+            self.assertTrue(all(set(m) == {"user_id", "display_name", "status", "is_current"} for m in response.json()["items"]))
+            self.assertEqual([m["user_id"] for m in response.json()["items"] if m["is_current"]],
+                             [str(self.user_id if headers == self.browser_headers else member_id)])
         self.assertEqual(self.client.get("/api/v1/household-members", headers=self.device_headers).status_code, 403)
 
         created = self.client.post("/api/v1/accounts", headers=command_headers(self.browser_headers), json={

@@ -452,7 +452,15 @@ for (const width of [1366, 390, 320]) {
     await page.goto("/#/wealth");
     await expect(page.locator(".net-worth > span")).toContainText("家庭净资产");
     const owner = page.getByRole("combobox", { name: "财富账户归属" });
-    await owner.selectOption("one");
+    const chooseOwner = async (id: string, label: string) => {
+      if (width <= 760) await owner.selectOption(id);
+      else
+        await page
+          .getByRole("group", { name: "按成员筛选" })
+          .getByRole("button", { name: label })
+          .click();
+    };
+    await chooseOwner("one", name);
     await expect(page.locator(".net-worth > span")).toContainText(
       name + "净资产",
     );
@@ -470,25 +478,27 @@ for (const width of [1366, 390, 320]) {
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBeLessThanOrEqual(width);
-    const bounds = await owner.boundingBox();
+    const bounds = await (
+      width <= 760 ? owner : page.getByRole("group", { name: "按成员筛选" })
+    ).boundingBox();
     expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
     await page.screenshot({
       path: testInfo.outputPath(`wealth-${width}.png`),
       fullPage: true,
     });
-    await owner.selectOption("two");
+    await chooseOwner("two", "小夏");
     await expect(page.locator(".net-worth > span")).toContainText("小夏净资产");
-    await owner.selectOption("unassigned");
+    await chooseOwner("unassigned", "未分配");
     await expect(page.locator(".net-worth > span")).toContainText("已知净资产");
     await expect(page.getByText(/部分账户余额或汇率尚未补齐/)).toBeVisible();
     await expect(page.getByText("100.00%", { exact: true })).toHaveCount(0);
-    await owner.selectOption("empty");
+    await chooseOwner("empty", "原成员");
     await expect(
       page.getByText("当前范围没有账户", { exact: true }),
     ).toBeVisible();
     await expect(page.locator(".wealth-summary")).toHaveCount(0);
     await expect(page.getByText(/部分账户余额或汇率尚未补齐/)).toHaveCount(0);
-    await owner.selectOption("");
+    await chooseOwner("", "全部家庭");
     await expect(page.locator(".net-worth > span")).toContainText("家庭净资产");
     expect(fixture.writes).toEqual([]);
   });
@@ -1519,6 +1529,100 @@ test("PDF drop-zone accepts drag and drop, rejects non-PDF, and preserves the ex
   ).toEqual([]);
 });
 
+test("DBS preview remembers explicit contact choices, separates income and resolves outstanding rows", async ({
+  page,
+}) => {
+  await setup(page);
+  const receipt = statement(4);
+  const rows = receipt.draft.lines;
+  for (const [i, row] of rows.entries())
+    Object.assign(row, {
+      kind: "unknown",
+      direction: i === 0 ? "out" : "in",
+      aa_contact: i === 2 ? "OTHER" : "TEST XX",
+      merchant: i === 2 ? "OTHER" : "TEST XX",
+      aa: false,
+      aa_default: false,
+      transaction_type: null,
+      category_id: null,
+      original_currency: "SGD",
+    });
+  Object.assign(rows[3], {
+    kind: "income",
+    merchant: "GIRO Salary",
+    aa_contact: null,
+    transaction_type: "cash_income",
+    category_id: "salary",
+  });
+  const warnings = rows
+    .slice(0, 3)
+    .map((r) => ({ code: "INVALID_TRANSACTION_TYPE", row_id: r.row_id }));
+  Object.assign(receipt.draft, {
+    identity_ok: false,
+    warnings: [...warnings, { code: "STATEMENT_ACCOUNT_MISMATCH" }],
+  });
+  receipt.warnings = receipt.draft.warnings;
+  await page.route("**/api/v1/categories*", (r) =>
+    r.fulfill({
+      json: {
+        items: [
+          { ...categories[0], id: "dine", name: "Dine" },
+          {
+            ...categories[0],
+            id: "salary",
+            name: "Salary",
+            category_type: "income",
+          },
+        ],
+        next_cursor: null,
+      },
+    }),
+  );
+  await page.route("**/api/v1/ingestion-requests/statement", (r) =>
+    r.fulfill({ json: receipt }),
+  );
+  let patchBody: any;
+  await page.route("**/api/v1/ingestion-requests/statement/draft", (r) => {
+    patchBody = r.request().postDataJSON();
+    return r.fulfill({
+      json: {
+        ...receipt,
+        row_version: 2,
+        draft: { ...receipt.draft, confirm_account_identity: true },
+      },
+    });
+  });
+  await login(page);
+  await page.goto("/#/statement/statement");
+  await expect(page.getByText("只看待检查 3")).toBeVisible();
+  await page.getByLabel(/我核对过/).check();
+  await expect(page.getByRole("alert", { name: "整单阻塞" })).toHaveCount(0);
+  await page.getByLabel(/TEST XX/).check();
+  await expect(page.getByText("只看待检查 1")).toBeVisible();
+  await expect(page.getByLabel("第 1 笔性质")).toHaveValue("aa");
+  await expect(page.getByLabel("第 2 笔分类")).toHaveValue("dine");
+  await expect(page.getByLabel("第 4 笔分类")).toHaveValue("salary");
+  await page.getByText("批量修改", { exact: true }).click();
+  await page.getByLabel("勾选第 3 笔").check();
+  await page.getByLabel("批量修改性质").selectOption("skip");
+  await page.getByText("应用到草稿").click();
+  await expect(page.getByText("只看待检查 0")).toBeVisible();
+  await page.getByRole("button", { name: "确认导入整份账单" }).click();
+  await expect.poll(() => patchBody?.confirm_account_identity).toBe(true);
+  expect(patchBody.lines[0]).toMatchObject({
+    aa: true,
+    remember_aa: true,
+    transaction_type: "expense",
+  });
+  expect(patchBody.lines[1]).toMatchObject({
+    remember_aa: true,
+    transaction_type: "refund",
+    remarks: "AA 收回",
+  });
+  expect(patchBody.lines[2].action).toBe("skip");
+  expect(patchBody.lines[2].remember_aa).toBeUndefined();
+});
+
 test("42-row statement shows at least 10 complete rows and imports with one confirmation", async ({
   page,
 }) => {
@@ -1711,7 +1815,7 @@ test("mixed statement warnings resolve on review, expose real blockers, and impo
   const invalid = page
     .getByTestId("statement-row")
     .filter({ has: page.getByLabel("第 2 笔商户", { exact: true }) });
-  await expect(invalid).toContainText("请选择可用的支出分类");
+  await expect(invalid).toContainText("请选择与收支性质相符的有效分类");
   await invalid.getByRole("button", { name: "检查", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("核对不能代替修改");
@@ -1723,7 +1827,7 @@ test("mixed statement warnings resolve on review, expose real blockers, and impo
   await expect(
     page.getByRole("button", { name: "只看待检查 3" }),
   ).toBeVisible();
-  await expect(dialog).toContainText("请选择可用的支出分类");
+  await expect(dialog).toContainText("请选择与收支性质相符的有效分类");
   await dialog
     .getByRole("combobox", { name: "支出分类", exact: true })
     .selectOption("food");
@@ -1737,7 +1841,7 @@ test("mixed statement warnings resolve on review, expose real blockers, and impo
     .first()
     .getByRole("button", { name: "检查", exact: true })
     .click();
-  await expect(dialog).toContainText("请选择交易性质：消费或退款");
+  await expect(dialog).toContainText("请选择收入、消费或退款，或跳过这笔");
   await dialog
     .getByRole("combobox", { name: "交易性质", exact: true })
     .selectOption("expense");

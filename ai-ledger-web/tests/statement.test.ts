@@ -5,6 +5,8 @@ import {
   lineWarnings,
   reviewReason,
   statementGlobalWarnings,
+  setContact,
+  changeNature,
 } from "../src/lib/statement";
 import { sumDecimal, money } from "../src/lib/format";
 import type { StatementDraft, StatementLine } from "../src/types";
@@ -40,6 +42,65 @@ export const draft = (lines: StatementLine[]): StatementDraft => ({
   warnings: [],
 });
 describe("statement decisions", () => {
+  it("counts unresolved transfers separately and keeps negative net Dine apart from income", () => {
+    const original = draft([
+      line(1, {
+        direction: "in",
+        aa_contact: "ABC",
+        transaction_type: null,
+        category_id: null,
+      }),
+      line(2, {
+        direction: "out",
+        aa_contact: "ABC",
+        transaction_type: null,
+        category_id: null,
+        original_amount: "4.00",
+      }),
+      line(3, {
+        transaction_type: "cash_income",
+        category_id: "salary",
+        original_amount: "50.00",
+      }),
+      line(4, { transaction_type: null, category_id: null, aa_contact: "ABX" }),
+    ]);
+    const after = setContact(original, "ABC", true, "dine");
+    expect(statementSummary(after)).toMatchObject({
+      review: 1,
+      unresolved: 1,
+      purchases: 1,
+      incomes: 1,
+      refunds: 1,
+      totals: [{ amount: "-8.30" }],
+      incomeTotals: [{ amount: "50.00" }],
+    });
+    expect(after.lines[3].remember_aa).toBeUndefined();
+    expect(changeNature(after.lines[0], "cash_income")).toMatchObject({
+      aa: false,
+      category_id: null,
+      remarks: null,
+    });
+    expect(
+      setContact(after, "ABC", false, "dine").lines[0].transaction_type,
+    ).toBeNull();
+  });
+  it("sends cleared choices as null, and never as an invalid empty category id", () => {
+    const edit = statementEdit(
+      draft([line(1)]),
+      draft([line(1, { transaction_type: null, category_id: "" })]),
+      1,
+      new Set(),
+      new Set(),
+    );
+    expect(edit.lines).toEqual([
+      {
+        row_id: "row-1",
+        action: "create",
+        transaction_type: null,
+        category_id: null,
+      },
+    ]);
+  });
   it("sends only explicit content edits and can clear content without changing merchant identity", () => {
     const original = draft([
       line(1, {

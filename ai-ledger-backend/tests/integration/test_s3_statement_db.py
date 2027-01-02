@@ -10,6 +10,83 @@ from app.repositories import spending as repo, simplified_schema as schema
 
 
 class TestS3StatementDb(BaseDbTestCase):
+    def test_dbs_contacts_are_opt_in_account_scoped_and_only_committed_with_the_statement(self):
+        from datetime import date
+        dine = schema.create_category(self.conn,self.hh,"Dine","expense")
+        self.account = schema.create_account(self.conn,self.hh,"DBS","SGD balance","savings","SGD",
+                                             opened_on=date(2026,1,1),statement_import_enabled=True)
+        self.conn.commit()
+        def incoming(name="COLLEAGUE XX",amount="8.00"):
+            return self.extraction([self.line(kind="unknown",category=None,direction="in",amount=amount,
+                                   merchant=name,aa_contact=name,currency="SGD")],account_hint="DBS",account_currency="SGD")
+        def choose(draft,enabled):
+            row=draft["draft"]["lines"][0]
+            return self.edit(draft,[{"row_id":row["row_id"],"action":"create","aa":True,"remember_aa":enabled,
+                "transaction_type":"refund","category_id":str(dine["id"]),"remarks":"AA 收回"}])
+        initial=self.upload(incoming()).json()
+        self.assertEqual(initial["warnings"][0]["code"],"INVALID_TRANSACTION_TYPE")
+        self.assertIsNone(initial["draft"]["lines"][0]["transaction_type"])
+        abandoned=choose(initial,True)
+        self.client.post(f"/api/v1/ingestion-requests/{abandoned['request_id']}/reject",
+                         json={"expected_version":abandoned["row_version"]}).raise_for_status()
+        pending=self.upload(incoming()).json()
+        self.assertFalse(pending["draft"]["lines"][0]["aa"])
+        ready=choose(pending,True)
+        self.assertFalse(ready["warnings"])
+        saved=self.confirm(ready).json()
+        self.assertEqual(saved["status"],"committed")
+        self.assertEqual(self.confirm(ready).json()["lines"],saved["lines"])
+        row=repo.get(self.conn,self.hh,saved["lines"][0]["transaction_id"])
+        self.assertEqual((row["transaction_type"],row["category_id"],row["refund_of_transaction_id"]),
+                         ("refund",dine["id"],None))
+        self.conn.commit()
+        next_doc=incoming(amount="7.00")
+        next_doc["lines"][0]["direction"]="out"
+        repeat=self.upload(next_doc).json()
+        line=repeat["draft"]["lines"][0]
+        self.assertTrue(line["aa"])
+        self.assertEqual((line["transaction_type"],line["category_id"]),("expense",str(dine["id"])))
+        self.assertFalse(self.upload(incoming("COLLEAGUE XY")).json()["draft"]["lines"][0]["aa"])
+        wrong=choose(repeat,False)
+        self.assertEqual(wrong["warnings"][0]["code"],"STATEMENT_DIRECTION_MISMATCH")
+        self.assertEqual(self.confirm(wrong).json()["status"],"needs_confirmation")
+        original=self.account
+        self.account=schema.create_account(self.conn,self.hh,"Second","other SGD balance","savings","SGD",
+                                            opened_on=date(2026,1,1),statement_import_enabled=True)
+        self.conn.commit()
+        self.assertFalse(self.upload(incoming()).json()["draft"]["lines"][0]["aa"])
+        self.account=original
+        forget=choose(self.upload(incoming(amount="9.00")).json(),False)
+        self.assertEqual(self.confirm(forget).json()["status"],"committed")
+        self.assertFalse(self.upload(incoming(amount="6.00")).json()["draft"]["lines"][0]["aa"])
+
+    def test_salary_and_interest_have_income_categories_and_detect_manual_duplicates(self):
+        salary=schema.create_category(self.conn,self.hh,"Salary","income")
+        interest=schema.create_category(self.conn,self.hh,"Interest","income")
+        self.conn.commit()
+        first=self.upload(self.extraction([
+            self.line(kind="income",merchant="Payroll",category="Salary",amount="2000.00"),
+            self.line(kind="income",merchant="Interest Earned",category="Interest",amount="1.23"),
+            self.line(kind="transfer",merchant="PayLah!")])).json()
+        lines=first["draft"]["lines"]
+        self.assertEqual([l["category_id"] for l in lines[:2]],[str(salary["id"]),str(interest["id"])])
+        self.assertEqual([l["transaction_type"] for l in lines[:2]],["cash_income"]*2)
+        self.assertEqual(lines[2]["action"],"skip")
+        self.assertFalse(first["warnings"])
+        saved=self.confirm(first).json()
+        self.assertEqual(saved["counts"],{"create":2,"link":0,"skip":1})
+        repeat=self.upload(self.extraction([self.line(kind="income",category="Salary",merchant="GIRO Salary",amount="2000.00")])).json()
+        self.assertEqual(repeat["warnings"][0]["code"],"POSSIBLE_DUPLICATE")
+        line=repeat["draft"]["lines"][0]
+        self.assertEqual(line["duplicate_ids"],[saved["lines"][0]["transaction_id"]])
+        target=repo.get(self.conn,self.hh,line["duplicate_ids"][0])
+        self.conn.commit()
+        linked=self.edit(repeat,[dict(row_id=line["row_id"],action="link_existing",transaction_id=str(target["id"]),
+                                     expected_transaction_version=target["row_version"])])
+        self.assertEqual(self.confirm(linked).json()["counts"],{"create":0,"link":1,"skip":0})
+        bad=self.upload(self.extraction([self.line(kind="income",category="Other")])).json()
+        self.assertEqual(bad["warnings"][0]["code"],"INVALID_CATEGORY")
+
     def test_statement_content_edit_and_link_preserve_manual_description(self):
         extracted = self.extraction([self.line(provider_transaction_id="content-1", expense_content="视频会员",
             expense_content_evidence="视频会员月费", expense_content_confidence=.99)])

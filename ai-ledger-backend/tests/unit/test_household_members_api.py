@@ -35,7 +35,8 @@ class TestHouseholdMembersApi(unittest.TestCase):
                 self.assertIsNone(data["next_cursor"])
                 self.assertEqual([m["display_name"] for m in data["items"]], ["First member", "Second member"])
                 self.assertEqual([m["status"] for m in data["items"]], ["active", "disabled"])
-                self.assertEqual(set(data["items"][0]), {"user_id", "display_name", "status"})
+                self.assertEqual(set(data["items"][0]), {"user_id", "display_name", "status", "is_current"})
+                self.assertEqual([m["is_current"] for m in data["items"]], [True, False])
                 self.assertNotIn("private@example.com", response.text)
 
     def test_device_cannot_read_member_directory(self):

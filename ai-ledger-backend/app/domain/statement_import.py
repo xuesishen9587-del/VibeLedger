@@ -33,6 +33,9 @@ class StatementReferenceLine(BaseModel):
 class ExtractedStatementLine(StatementReferenceLine):
     # Only a server-configured adapter may give this field unique-ID semantics.
     provider_transaction_id: str | None = Field(None,max_length=200)
+    # These fields are not accepted from the model or from draft edits.
+    direction: Literal["in", "out"] | None = None
+    aa_contact: str | None = Field(None, max_length=120)
 
 
 class StatementExtraction(BaseModel):
@@ -63,7 +66,9 @@ class StatementLineEdit(BaseModel):
     original_currency: str | None = Field(None,max_length=3)
     merchant: str | None = Field(None,max_length=240)
     expense_content: str | None = Field(None,max_length=160)
-    transaction_type: Literal["expense","refund"] | None = None
+    transaction_type: Literal["expense","refund","cash_income"] | None = None
+    aa: bool = False
+    remember_aa: bool | None = None
     category_id: UUID | None = None
     remarks: str | None = Field(None,max_length=2000)
     transaction_id: UUID | None = None

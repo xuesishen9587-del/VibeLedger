@@ -579,6 +579,19 @@ export function WealthPage() {
   const report = useResource<Wealth>("/reports/wealth" + query({ owner }));
   const now = today(timezone);
   const selectedMember = members.data?.items.find((m) => m.user_id === owner);
+  const me = members.data?.items.find((m) => m.is_current);
+  const mine = new Set(
+    accounts
+      .filter((a) => me && a.owner_user_id === me.user_id)
+      .map((a) => a.id),
+  );
+  const ordered = [...(report.data?.accounts || [])].sort(
+    (a, b) =>
+      Number(mine.has(b.account_id)) - Number(mine.has(a.account_id)) ||
+      Number(b.balance === null || b.needs_update) -
+        Number(a.balance === null || a.needs_update),
+  );
+  const due = ordered.filter((a) => a.balance === null || a.needs_update);
   const selectedOwnerName =
     owner === "unassigned"
       ? "未分配账户"
@@ -618,7 +631,34 @@ export function WealthPage() {
         查看账户余额、资产和负债。
       </Heading>
       <div className="filters wealth-owner-filter">
-        <label>
+        <div
+          className="tabs wealth-scopes"
+          role="group"
+          aria-label="按成员筛选"
+        >
+          {[
+            { id: "", name: "全部家庭" },
+            ...(members.data?.items || []).map((m) => ({
+              id: m.user_id,
+              name:
+                (m.is_current ? "我 · " : "") +
+                m.display_name +
+                (m.status !== "active" ? "（已停用）" : ""),
+            })),
+            { id: "unassigned", name: "未分配" },
+          ].map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              aria-pressed={owner === item.id}
+              className={owner === item.id ? "selected" : ""}
+              onClick={() => setOwner(item.id)}
+            >
+              {item.name}
+            </button>
+          ))}
+        </div>
+        <label className="wealth-mobile-filter">
           <span className="muted small">查看范围 </span>
           <select
             aria-label="财富账户归属"
@@ -631,6 +671,7 @@ export function WealthPage() {
             )}
             {members.data?.items.map((m) => (
               <option key={m.user_id} value={m.user_id}>
+                {m.is_current ? "我 · " : ""}
                 {m.display_name}
                 {m.status !== "active" ? "（已停用）" : ""}
               </option>
@@ -666,6 +707,29 @@ export function WealthPage() {
                 部分币种使用了超过 7 天的旧汇率。
               </div>
             )}
+            {due.length > 0 && (
+              <div className="wealth-reminders">
+                <strong>待更新 {due.length}</strong>
+                {due.map((a) => (
+                  <button
+                    type="button"
+                    key={a.account_id}
+                    onClick={() =>
+                      setBalance(
+                        accounts.find((x) => x.id === a.account_id) || null,
+                      )
+                    }
+                  >
+                    {a.name} ·{" "}
+                    {a.balance === null
+                      ? "待记录"
+                      : a.very_stale
+                        ? "超过三个月"
+                        : "该更新了"}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="section-heading">
               <h2>
                 账户{" "}
@@ -692,7 +756,7 @@ export function WealthPage() {
               </Button>
             </div>
             <div className="accounts-grid">
-              {report.data.accounts.map((a) => (
+              {ordered.map((a) => (
                 <Card key={a.account_id} className="account-card">
                   <div className="account-card-top">
                     <span className="transaction-icon">
@@ -702,6 +766,7 @@ export function WealthPage() {
                       <strong>{a.name}</strong>
                       <small>
                         {accountLabel[a.account_type]} · {a.currency}
+                        {mine.has(a.account_id) && " · 我的"}
                       </small>
                     </span>
                     <Tag

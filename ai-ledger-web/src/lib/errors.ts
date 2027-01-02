@@ -28,7 +28,14 @@ const messages: Record<string, string> = {
   PARTIAL_STATEMENT: "部分页面可能没有识别完整，请核对账单。",
   STATEMENT_PERIOD_REQUIRED: "请补充正确的账单起止日期。",
   STATEMENT_LINE_UNCERTAIN: "请核对这笔的金额、日期和性质。",
-  STATEMENT_DATE_OUTSIDE_PERIOD: "交易日期不在账单期间内，请核对。",
+  STATEMENT_DATE_OUTSIDE_PERIOD:
+    "交易日跨期且缺少银行入账日。请打开此笔，核对后单独确认。",
+  STATEMENT_POSTING_MISMATCH:
+    "银行入账日不在本期，或早于交易日。请核对账期和原单日期。",
+  MARI_STATEMENT_MISMATCH:
+    "MariBank 明细与账单页码、日期或收支汇总不符，或包含暂不支持的账单项目。请检查原始月结单。",
+  STATEMENT_CASHBACK_CATEGORY:
+    "请启用唯一的「信用卡返现」支出分类，返现按退款抵减支出。",
   POSSIBLE_DUPLICATE: "可能已经记过，请核对已有记录。",
   CAPTURE_CONFLICT_ACCOUNT: "支付账户信息有冲突，请核对实际扣款账户。",
   CAPTURE_CONFLICT_CATEGORY:

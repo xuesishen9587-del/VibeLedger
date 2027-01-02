@@ -2,6 +2,7 @@ import type { StatementDraft, StatementLine, Warning } from "../types";
 import { sumDecimal } from "./format";
 import { errorMessage } from "./errors";
 const editable = [
+  "confirm_outside_period",
   "action",
   "aa",
   "remember_aa",
@@ -85,6 +86,12 @@ export function pendingEdits(before: StatementDraft, current: StatementDraft) {
     const old = original.get(w.row_id),
       row = edited.get(w.row_id);
     if (!old || !row) return true;
+    if (
+      w.code === "STATEMENT_DATE_OUTSIDE_PERIOD" &&
+      row.confirm_outside_period &&
+      !row.posted_on
+    )
+      return false;
     if (w.code === "INVALID_TRANSACTION_TYPE")
       return (
         row.action !== "skip" &&
@@ -196,6 +203,7 @@ export function statementSummary(
   ];
   return {
     globalReview: statementGlobalWarnings(draft).length,
+    cashback: spending.filter((r) => r.cashback).length,
     purchases: include.filter((r) => r.transaction_type === "expense").length,
     incomes: income.length,
     unresolved: include.filter((r) => !r.transaction_type).length,

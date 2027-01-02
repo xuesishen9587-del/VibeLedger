@@ -36,6 +36,7 @@ class ExtractedStatementLine(StatementReferenceLine):
     # These fields are not accepted from the model or from draft edits.
     direction: Literal["in", "out"] | None = None
     aa_contact: str | None = Field(None, max_length=120)
+    cashback: bool = False
 
 
 class StatementExtraction(BaseModel):
@@ -78,6 +79,7 @@ class StatementLineEdit(BaseModel):
     expected_schedule_version: int | None = Field(None,ge=0)
     reason: str | None = Field(None,max_length=1000)
     confirm_facts: bool = False
+    confirm_outside_period: bool = False
 
 
 class StatementDraftEdit(BaseModel):

@@ -16,6 +16,7 @@ from app.services.expense_capture import references, match
 from app.services.durable_commands import compute_command_hash
 from app.services.statement_document import MAX_BYTES, PARSER_VERSION
 from app.services.spending_reports import prime_quote
+from app.services import statement_matching
 
 
 def account_for_import(conn,actor,identity):
@@ -119,7 +120,8 @@ def prepare(conn,actor,row,data,account,categories,head,namespace=None):
         category=(None if income else fallback) if uncertain else category
         excluded=extracted["kind"] in ("transfer","repayment","opening_balance","investment_trade")
         line={**extracted_content(extracted, source="statement"), "row_id":str(identity),"row_no":number,"action":"skip" if excluded else "create",
-            "occurred_on":extracted["occurred_on"],"original_amount":statement_amount(extracted["amount"],extracted["kind"]),"original_currency":extracted["currency"],
+            "occurred_on":extracted["occurred_on"],"posted_on":extracted.get("posted_on"),
+            "original_amount":statement_amount(extracted["amount"],extracted["kind"]),"original_currency":extracted["currency"],
             "merchant":extracted["merchant"],"transaction_type":"refund" if extracted["kind"]=="refund" else "expense" if extracted["kind"] in ("expense","fee") else None,
             "category_id":str(category["id"]) if category else None,"category_uncertain":uncertain,
             "kind":extracted["kind"],
@@ -128,6 +130,9 @@ def prepare(conn,actor,row,data,account,categories,head,namespace=None):
             "requires_review":any(extracted["confidence"][k]<.85 for k in ("amount","currency","date","intent")),"duplicate_ids":[]}
         if income:
             line["transaction_type"]="cash_income"
+        if extracted.get("cashback"):
+            line.update(cashback=True, category_id=statement_matching.cashback_category(categories),
+                        category_uncertain=False, remarks="信用卡返现")
         if extracted.get("direction"):
             line["direction"]=extracted["direction"]
         contact = extracted.get("aa_contact")
@@ -151,6 +156,7 @@ def prepare(conn,actor,row,data,account,categories,head,namespace=None):
             if agrees:
                 line.update(action="link_existing",transaction_id=str(targets[0]["id"]),expected_transaction_version=targets[0]["row_version"])
         lines.append(line)
+    statement_matching.prefill(conn,actor.household_id,account["id"],lines,categories)
     balance=None
     if extraction["closing_balance"]:
         item=extraction["closing_balance"]
@@ -189,11 +195,13 @@ def validate(conn,actor,receipt,proposed,confirming=False):
     evidence={str(r["id"]):r["extracted_payload"] for r in repo.rows(conn,
         "SELECT id,extracted_payload FROM statement_lines WHERE household_id=%s AND request_id=%s",
         (actor.household_id,receipt["id"]))}
+    statement_matching.match_refunds(draft["lines"])
     provider_groups={}
     preferences={}
     for line in draft["lines"]:
         rid=line["row_id"]
         extracted=evidence[rid]
+        line["posted_on"]=extracted.get("posted_on")
         line.update(provider_evidence(extracted))
         if line.get("remember_aa") is not None:
             contact = extracted.get("aa_contact")
@@ -232,8 +240,16 @@ def validate(conn,actor,receipt,proposed,confirming=False):
                 fail("IMPORT_CHANGED","This provider ID is already imported. Link the existing record or skip.",409)
             money(line.get("original_amount"),line.get("original_currency"))
             day=business_date(line.get("occurred_on"),household)
-            if start and not start<=day<=end:
-                fail("STATEMENT_DATE_OUTSIDE_PERIOD","Business date lies outside the reviewed statement period.")
+            if start and end and line["posted_on"]:
+                posted=business_date(line["posted_on"],household)
+                if not start<=posted<=end or day>posted:
+                    fail("STATEMENT_POSTING_MISMATCH","Check transaction and posting dates.")
+            elif start and end and not start<=day<=end and not line.get("confirm_outside_period"):
+                fail("STATEMENT_DATE_OUTSIDE_PERIOD","Confirm this transaction belongs to the statement.")
+            if extracted.get("cashback") and (line.get("transaction_type")!="refund" or
+                    not line.get("category_id") or line["category_id"]!=statement_matching.cashback_category(
+                        schema.list_categories(conn,actor.household_id,category_type="expense",status="active"))):
+                fail("STATEMENT_CASHBACK_CATEGORY","Check the credit card cashback category.")
             if line.get("transaction_type") not in ("expense","refund","cash_income"):
                 fail("INVALID_TRANSACTION_TYPE","Select expense, refund or income for this statement line.")
             income=line["transaction_type"]=="cash_income"
@@ -377,7 +393,11 @@ def revise(factory,actor,identity,data):
             if "expense_content" in line:
                 edited.update(content_fields(line["expense_content"]))
             if "category_id" in line:
-                edited["category_uncertain"]=False
+                edited["category_uncertain"]=not bool(line["category_id"])
+                edited["category_confirmed"]=bool(line["category_id"])
+            if ("confirm_outside_period" not in line and ("occurred_on" in line or
+                    "period_start" in data or "period_end" in data)):
+                edited["confirm_outside_period"]=False
             revised.append(edited)
         draft["lines"]=revised
         if "balance" in data:

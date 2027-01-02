@@ -80,6 +80,11 @@ export type Warning = {
 };
 export type StatementLine = {
   row_id: string;
+  posted_on?: string | null;
+  cashback?: boolean;
+  confirm_outside_period?: boolean;
+  matched_purchase?: number;
+  match_reason?: string;
   row_no: number;
   action: "create" | "skip" | "link_existing" | "use_schedule_period";
   occurred_on: string | null;

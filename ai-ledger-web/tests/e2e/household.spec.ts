@@ -1529,6 +1529,71 @@ test("PDF drop-zone accepts drag and drop, rejects non-PDF, and preserves the ex
   ).toEqual([]);
 });
 
+test("statement rematch previews unsaved category choices and only copies purpose by opt-in", async ({ page }) => {
+  await setup(page);
+  const receipt = statement(3);
+  for (const row of receipt.draft.lines) Object.assign(row, {
+    merchant: "TEST", category_id: "other", category_uncertain: true, remarks: "do not copy",
+  });
+  Object.assign(receipt.draft.lines[0], { occurred_on: "2026-08-31", posted_on: "2026-09-01" });
+  await page.route("**/api/v1/ingestion-requests/statement", (r) => r.fulfill({ json: receipt }));
+  let body: any;
+  await page.route("**/api/v1/transactions/statement-matches/preview", (r) => {
+    body = r.request().postDataJSON();
+    return r.fulfill({ json: { groups: [{
+      account_id: "account", merchant: "TEST", category_id: "food", content: "Breakfast",
+      reason: "confirmed", items: [{ id: "row-1", version: null, row_no: 2, merchant: "TEST",
+        transaction_type: "expense", has_content: false }],
+    }] } });
+  });
+  await login(page);
+  await page.goto("/#/statement/statement");
+  await expect(page.locator(".posted-day")).toContainText("入账");
+  await page.getByLabel("第 1 笔分类").selectOption("food");
+  await page.getByLabel("第 1 笔消费内容").fill("Breakfast");
+  await page.getByRole("button", { name: "重新智能匹配" }).click();
+  await page.getByRole("button", { name: "勾选有建议的记录" }).click();
+  expect(body.lines[0]).toMatchObject({ confirmed: true, category_id: "food", expense_content: "Breakfast" });
+  expect(JSON.stringify(body)).not.toContain("do not copy");
+  const copy = page.getByLabel(/也沿用用途/);
+  await expect(copy).not.toBeChecked();
+  await copy.check();
+  await page.getByRole("button", { name: "应用到草稿" }).click();
+  await expect(page.getByLabel("第 2 笔分类")).toHaveValue("food");
+  await expect(page.getByLabel("第 2 笔消费内容")).toHaveValue("Breakfast");
+  await expect(page.getByLabel("第 3 笔分类")).toHaveValue("other");
+});
+
+test("review rematch leaves ambiguous Grab rows unchecked and updates only selected versions", async ({ page }) => {
+  await setup(page);
+  await page.route("**/api/v1/transactions/statement-matches/preview", (r) => r.fulfill({
+    json: { groups: [{ account_id: "account", merchant: "Grab · 待区分", category_id: null,
+      content: null, reason: "mixed", items: ["ONE", "TWO"].map((id) => ({
+        id, version: 4, merchant: "Grab* " + id, transaction_type: "expense", has_content: false,
+        occurred_on: "2026-08-31", posted_on: "2026-09-01", original_amount: "8.00", original_currency: "SGD",
+      })) }] },
+  }));
+  let body: any, key: string | undefined;
+  await page.route("**/api/v1/transactions/statement-matches/apply", (r) => {
+    body = r.request().postDataJSON();
+    key = r.request().headers()["idempotency-key"];
+    return r.fulfill({ json: { updated: 1 } });
+  });
+  await login(page);
+  await page.goto("/#/review");
+  await page.getByRole("button", { name: /补充资料/ }).click();
+  await page.getByRole("button", { name: "重新智能匹配" }).click();
+  await page.getByRole("button", { name: "勾选有建议的记录" }).click();
+  const apply = page.getByRole("button", { name: "确认补充分类" });
+  await expect(apply).toBeDisabled();
+  await page.getByText(/逐笔核对/).click();
+  await page.getByLabel("单笔分类 Grab* TWO").selectOption("travel");
+  await apply.click();
+  await expect(apply).toHaveCount(0);
+  expect(key).toBeTruthy();
+  expect(body).toEqual({ items: [{ id: "TWO", category_id: "travel", expected_version: 4 }] });
+});
+
 test("DBS preview remembers explicit contact choices, separates income and resolves outstanding rows", async ({
   page,
 }) => {

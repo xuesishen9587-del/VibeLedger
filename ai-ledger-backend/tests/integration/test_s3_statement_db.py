@@ -10,6 +10,115 @@ from app.repositories import spending as repo, simplified_schema as schema
 
 
 class TestS3StatementDb(BaseDbTestCase):
+    def test_posting_boundary_is_not_a_change_of_business_month(self):
+        before=self.line(occurred_on="2026-01-31",posted_on="2026-02-01")
+        draft=self.upload(self.extraction([before])).json()
+        self.assertEqual(draft["warnings"],[])
+        self.assertEqual(draft["draft"]["lines"][0]["posted_on"],"2026-02-01")
+        saved=self.confirm(draft).json()
+        self.assertEqual(saved["status"],"committed")
+        row=repo.get(self.conn,self.hh,saved["lines"][0]["transaction_id"])
+        self.assertEqual(str(row["occurred_on"]),"2026-01-31")
+        self.conn.commit()
+        outside=self.upload(self.extraction([self.line(occurred_on="2026-01-30",posted_on="2026-01-31")])).json()
+        self.assertEqual(outside["warnings"][0]["code"],"STATEMENT_POSTING_MISMATCH")
+        missing=self.upload(self.extraction([self.line(occurred_on="2026-01-30")])).json()
+        self.assertEqual(missing["warnings"][0]["code"],"STATEMENT_DATE_OUTSIDE_PERIOD")
+        self.assertTrue(self.edit(missing)["warnings"])
+        current=self.client.get(f"/api/v1/ingestion-requests/{missing['request_id']}").json()
+        rid=current["draft"]["lines"][0]["row_id"]
+        edited=self.edit(current,[dict(row_id=rid,action="create",confirm_outside_period=True)])
+        self.assertFalse(edited["warnings"])
+        self.assertEqual(self.confirm(edited).json()["status"],"committed")
+
+    def test_cashback_reduces_spending_and_requires_its_own_active_category(self):
+        item=self.line(kind="refund",category=None,merchant="Cashback Credit",cashback=True,direction="in")
+        first=self.upload(self.extraction([item])).json()
+        self.assertEqual(first["warnings"][0]["code"],"STATEMENT_CASHBACK_CATEGORY")
+        cat=schema.create_category(self.conn,self.hh,"信用卡返现","expense")
+        self.conn.commit()
+        draft=self.upload(self.extraction([item])).json()
+        self.assertFalse(draft["warnings"])
+        saved=self.confirm(draft).json()
+        record=repo.get(self.conn,self.hh,saved["lines"][0]["transaction_id"])
+        self.assertEqual((record["transaction_type"],record["category_id"],record["remarks"]),("refund",cat["id"],"信用卡返现"))
+
+    def test_statement_rematch_preserves_manual_work_and_replays_without_new_records(self):
+        category=str(schema.create_category(self.conn,self.hh,"Dine","expense")["id"])
+        self.conn.commit()
+        lines=[self.line(merchant="Test Counter",category=None,amount=f"{n}.25") for n in range(1,5)]
+        draft=self.upload(self.extraction(lines)).json()
+        base="/api/v1/transactions/statement-matches"
+        offered=[{k:row.get(k) for k in ("row_id","merchant","transaction_type","action","category_id")}
+                 for row in draft["draft"]["lines"]]
+        offered[0].update(category_id=category,confirmed=True,expense_content="Breakfast")
+        pending=self.client.post(base+"/preview",json=dict(request_id=draft["request_id"],
+                                 expected_version=draft["row_version"],lines=offered)).json()["groups"][0]
+        self.assertEqual(len(pending["items"]),3)
+        self.assertEqual((pending["category_id"],pending["content"]),(category,"Breakfast"))
+        self.assertFalse(repo.rows(self.conn,"SELECT id FROM transactions WHERE household_id=%s",(self.hh,)))
+        self.conn.commit()
+        # A real correction in the post-import review page must count without re-upload.
+        saved=self.confirm(draft).json()
+        target=saved["lines"][0]["transaction_id"]
+        corrected=self.client.patch("/api/v1/transactions/"+target,headers={"Idempotency-Key":str(uuid4())},
+            json={"expected_version":0,"category_id":category,"expense_content":"Breakfast","remarks":"private memo"})
+        self.assertEqual(corrected.status_code,200)
+        preview=self.client.post(base+"/preview",json={})
+        self.assertNotIn("private memo",preview.text)
+        group=preview.json()["groups"][0]
+        self.assertEqual((len(group["items"]),group["category_id"],group["content"]),(3,category,"Breakfast"))
+        changes=[dict(id=row["id"],expected_version=row["version"],category_id=category) for row in group["items"]]
+        def apply(items,key=None):
+            return self.client.post(base+"/apply",headers={"Idempotency-Key":key or str(uuid4())},json={"items":items})
+        self.assertEqual(apply(changes+[dict(id=target,expected_version=1,category_id=category)]).status_code,409)
+        self.assertEqual(apply([dict(changes[0],id=str(uuid4()))]).status_code,404)
+        self.assertEqual(apply([changes[0],dict(changes[1],expected_version=99)]).status_code,409)
+        changes[1]["expense_content"]="Breakfast"
+        key=str(uuid4())
+        self.assertEqual(apply(changes,key).json(),{"updated":3})
+        self.assertEqual(apply(changes,key).json(),{"updated":3})
+        self.assertEqual(apply(changes).status_code,409)
+        self.assertEqual(self.client.post(base+"/preview",json={}).json()["groups"],[])
+        self.assertIsNone(repo.get(self.conn,self.hh,changes[0]["id"])["expense_content"])
+        self.assertEqual(repo.get(self.conn,self.hh,changes[1]["id"])["expense_content"],"Breakfast")
+        self.assertEqual(repo.get(self.conn,self.hh,target)["remarks"],"private memo")
+        self.assertEqual(len(repo.rows(self.conn,"SELECT id FROM transactions WHERE household_id=%s",(self.hh,))),4)
+        self.conn.commit()
+        later=self.upload(self.extraction([self.line(merchant="TEST  COUNTER",category=None)])).json()
+        learned=later["draft"]["lines"][0]
+        self.assertEqual(learned["category_id"],category)
+        self.assertIsNone(learned["expense_content"])
+        self.assertIsNone(learned["remarks"])
+
+    def test_legacy_draft_corrections_work_without_reimport_and_refunds_follow_original(self):
+        category=str(schema.create_category(self.conn,self.hh,"Dine","expense")["id"])
+        self.conn.commit()
+        lines=[self.line(merchant=name,category=None,posted_on="2026-02-04",kind=kind)
+               for name,kind in [("Test Store","expense"),("Test Store","expense"),
+                                 ("Grab* A-TEST0000","expense"),("Grab* A-TEST0000","refund")]]
+        draft=self.upload(self.extraction(lines)).json()
+        edits=[dict(row_id=r["row_id"],action="create") for r in draft["draft"]["lines"]]
+        edits[0]["category_id"]=category
+        changed=self.edit(draft,edits)
+        # Simulate an old receipt before explicit category confirmation flags were saved.
+        repo.rows(self.conn, """
+            UPDATE ingestion_requests SET parser_version='simplified-statement-v4-dbs',
+                draft_payload=draft_payload #- '{lines,0,category_confirmed}'
+            WHERE household_id=%s AND id=%s RETURNING id""",(self.hh,draft["request_id"]))
+        self.conn.commit()
+        saved=self.confirm(changed).json()
+        target=saved["lines"][2]["transaction_id"]
+        corrected=self.client.patch("/api/v1/transactions/"+target,headers={"Idempotency-Key":str(uuid4())},
+            json={"expected_version":0,"category_id":category})
+        self.assertEqual(corrected.status_code,200)
+        groups=self.client.post("/api/v1/transactions/statement-matches/preview",json={}).json()["groups"]
+        self.assertEqual({g["reason"] for g in groups},{"confirmed","purchase"})
+        for group in groups:
+            self.assertEqual(group["category_id"],category)
+            self.assertEqual(len(group["items"]),1)
+            self.assertEqual(group["items"][0]["posted_on"],"2026-02-04")
+
     def test_dbs_contacts_are_opt_in_account_scoped_and_only_committed_with_the_statement(self):
         from datetime import date
         dine = schema.create_category(self.conn,self.hh,"Dine","expense")
